@@ -1064,7 +1064,7 @@
 
     @if(session('success'))
 
-        <div class="alert alert-success">
+        <div class="alert alert-success" data-celebrate>
             {{ session('success') }}
         </div>
 
@@ -3142,6 +3142,12 @@ delegate:
             resetReason();
 
             greetingOverlay.style.display = 'flex';
+
+            // Festive themes: confetti when someone is recognised (no-op otherwise).
+            if (window.gfCelebrate)
+            {
+                window.gfCelebrate();
+            }
 
             // The person is identified, so release the camera.
             if (window.attendanceFaceRecognition)

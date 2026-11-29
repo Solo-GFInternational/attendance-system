@@ -32,6 +32,71 @@ class FestiveTheme
     /** Stored photo names look like custom-<20 hex>.jpg (see CustomThemePhoto). */
     public const PHOTO_PATTERN = 'custom-[a-f0-9]{20}\.jpg';
 
+    /** Moving celebration effects (snow, fireworks, confetti...): '1' on (default), '0' off. */
+    public const EFFECTS_SETTING = 'festive_effects';
+
+    /**
+     * Celebration layer for each festive theme (see partials/festive-theme):
+     *   bunting   string of flags / lights / garland across the top of the header band
+     *   layers    moving decorations in the header band:
+     *               motion  fall | rise | twinkle | fireworks
+     *               glyphs  characters or emoji to draw (fall / twinkle), or none for
+     *                       coloured confetti pieces / glowing embers
+     *               count   how many on the tablet welcome screen (fewer elsewhere)
+     *   confetti  colours of the confetti burst when someone is recognised or signs in
+     */
+    private const CELEBRATIONS = [
+        'christmas' => [
+            'bunting' => ['style' => 'lights', 'colors' => ['#ef4444', '#22c55e', '#facc15', '#60a5fa']],
+            'layers' => [
+                ['motion' => 'fall', 'glyphs' => ['❄', '❅', '❆', '•'], 'colors' => ['#ffffff'], 'count' => 30, 'size' => [10, 26], 'speed' => [8, 16]],
+                ['motion' => 'twinkle', 'glyphs' => ['✦'], 'colors' => ['#fde68a'], 'count' => 8, 'size' => [10, 16], 'speed' => [2, 4]],
+            ],
+            'confetti' => ['#dc2626', '#16a34a', '#facc15', '#ffffff'],
+        ],
+        'new_year' => [
+            'bunting' => ['style' => 'flags', 'colors' => ['#f2c94c', '#e5e7eb', '#c084fc', '#f2c94c']],
+            'layers' => [
+                ['motion' => 'fireworks', 'glyphs' => [], 'colors' => ['#f2c94c', '#f472b6', '#60a5fa', '#34d399', '#ffffff'], 'count' => 4, 'size' => [70, 130], 'speed' => [2.4, 3.4]],
+                ['motion' => 'fall', 'glyphs' => [], 'colors' => ['#f2c94c', '#ffffff', '#fde68a'], 'count' => 22, 'size' => [6, 10], 'speed' => [7, 13]],
+            ],
+            'confetti' => ['#f2c94c', '#ffffff', '#f472b6', '#60a5fa', '#c084fc'],
+        ],
+        'easter' => [
+            'bunting' => ['style' => 'flags', 'colors' => ['#f9a8d4', '#fde68a', '#a7f3d0', '#c4b5fd', '#93c5fd', '#fde68a']],
+            'layers' => [
+                ['motion' => 'fall', 'glyphs' => ['🥚', '🌸', '🐣', '🌷'], 'colors' => ['#ffffff'], 'count' => 12, 'size' => [16, 28], 'speed' => [10, 18]],
+                ['motion' => 'fall', 'glyphs' => [], 'colors' => ['#f9a8d4', '#fde68a', '#a7f3d0', '#c4b5fd'], 'count' => 16, 'size' => [6, 10], 'speed' => [8, 14]],
+            ],
+            'confetti' => ['#f9a8d4', '#fde68a', '#a7f3d0', '#c4b5fd', '#93c5fd'],
+        ],
+        'diwali' => [
+            'bunting' => ['style' => 'garland', 'colors' => ['#f97316', '#facc15']],
+            'layers' => [
+                ['motion' => 'rise', 'glyphs' => [], 'colors' => ['#fbbf24', '#fb923c', '#fde68a'], 'count' => 26, 'size' => [4, 8], 'speed' => [6, 11]],
+                ['motion' => 'twinkle', 'glyphs' => ['✦', '✧'], 'colors' => ['#fde68a', '#fbbf24'], 'count' => 14, 'size' => [10, 20], 'speed' => [1.8, 3.6]],
+            ],
+            'confetti' => ['#f97316', '#facc15', '#ec4899', '#fde68a', '#dc2626'],
+        ],
+        'eid' => [
+            'bunting' => ['style' => 'lanterns', 'colors' => ['#f2c94c', '#2dd4bf']],
+            'layers' => [
+                ['motion' => 'twinkle', 'glyphs' => ['✦', '✧', '★'], 'colors' => ['#f2c94c', '#fde68a', '#ffffff'], 'count' => 26, 'size' => [8, 20], 'speed' => [2, 4.5]],
+                ['motion' => 'fall', 'glyphs' => ['✦'], 'colors' => ['#f2c94c'], 'count' => 8, 'size' => [8, 12], 'speed' => [10, 16]],
+            ],
+            'confetti' => ['#f2c94c', '#2dd4bf', '#ffffff', '#0f766e'],
+        ],
+        'fiji_day' => [
+            // Colours of the Fiji flag: light blue, white, red, navy.
+            'bunting' => ['style' => 'flags', 'colors' => ['#68bfe5', '#ffffff', '#ce1126', '#002868']],
+            'layers' => [
+                ['motion' => 'fall', 'glyphs' => ['🌺'], 'colors' => ['#ffffff'], 'count' => 10, 'size' => [18, 28], 'speed' => [10, 17]],
+                ['motion' => 'fall', 'glyphs' => [], 'colors' => ['#68bfe5', '#ffffff', '#ce1126', '#fde68a'], 'count' => 20, 'size' => [6, 10], 'speed' => [7, 13]],
+            ],
+            'confetti' => ['#68bfe5', '#ffffff', '#ce1126', '#002868', '#fde68a'],
+        ],
+    ];
+
     /**
      * hero       header band gradient (white text sits on it in both light and dark mode)
      * accent     accent colour on light pages / on dark pages
@@ -53,7 +118,7 @@ class FestiveTheme
             'name' => 'Christmas',
             'emoji' => '🎄',
             'greeting' => 'Merry Christmas from Goodman Fielder',
-            'description' => 'Evergreen and berry red with falling snowflakes.',
+            'description' => 'Evergreen and berry red with Christmas lights and falling snow.',
             'hero' => 'linear-gradient(135deg, #0f3d26 0%, #14532d 45%, #7f1d1d 100%)',
             'accent' => ['#b91c1c', '#f87171'],
             'soft' => ['#fdecec', 'rgba(248, 113, 113, .15)'],
@@ -63,7 +128,7 @@ class FestiveTheme
             'name' => 'New Year',
             'emoji' => '🎆',
             'greeting' => 'Happy New Year from Goodman Fielder',
-            'description' => 'Midnight blue with gold sparkles.',
+            'description' => 'Midnight blue and gold with fireworks and confetti.',
             'hero' => 'linear-gradient(135deg, #0b0f1f 0%, #1c1f3d 55%, #4a3a0c 100%)',
             'accent' => ['#a16207', '#f2c94c'],
             'soft' => ['#fdf6e0', 'rgba(242, 201, 76, .15)'],
@@ -73,7 +138,7 @@ class FestiveTheme
             'name' => 'Easter',
             'emoji' => '🐣',
             'greeting' => 'Happy Easter from Goodman Fielder',
-            'description' => 'Soft purple and spring green with Easter eggs.',
+            'description' => 'Soft purple and spring green with bunting, Easter eggs and blossoms.',
             'hero' => 'linear-gradient(135deg, #3f2470 0%, #6b46c1 55%, #2f855a 100%)',
             'accent' => ['#6b46c1', '#b794f4'],
             'soft' => ['#f1ecfb', 'rgba(183, 148, 244, .15)'],
@@ -83,7 +148,7 @@ class FestiveTheme
             'name' => 'Diwali',
             'emoji' => '🪔',
             'greeting' => 'Happy Diwali from Goodman Fielder',
-            'description' => 'Deep maroon and marigold with glowing diyas.',
+            'description' => 'Deep maroon with a marigold garland, diyas and glowing sparks.',
             'hero' => 'linear-gradient(135deg, #4a0d22 0%, #8a1c1c 50%, #c2410c 100%)',
             'accent' => ['#c2410c', '#fb923c'],
             'soft' => ['#fff1e6', 'rgba(251, 146, 60, .15)'],
@@ -93,7 +158,7 @@ class FestiveTheme
             'name' => 'Eid',
             'emoji' => '🌙',
             'greeting' => 'Eid Mubarak from Goodman Fielder',
-            'description' => 'Emerald green and gold with crescent moons and stars.',
+            'description' => 'Emerald green and gold with lanterns and twinkling stars.',
             'hero' => 'linear-gradient(135deg, #052e2b 0%, #0f5c4d 55%, #14532d 100%)',
             'accent' => ['#0f766e', '#2dd4bf'],
             'soft' => ['#e6f6f3', 'rgba(45, 212, 191, .14)'],
@@ -103,7 +168,7 @@ class FestiveTheme
             'name' => 'Fiji Day',
             'emoji' => '🌺', // not the flag emoji: Windows shows flags as plain letters ("FJ")
             'greeting' => 'Happy Fiji Day from Goodman Fielder',
-            'description' => 'Pacific blues and ocean waves for 10 October.',
+            'description' => 'Pacific blues, flag-colour bunting and falling hibiscus for 10 October.',
             'hero' => 'linear-gradient(135deg, #0b2a5b 0%, #0e5a8a 55%, #2f9fd6 100%)',
             'accent' => ['#0e7bb8', '#5cc3f0'],
             'soft' => ['#e6f4fb', 'rgba(92, 195, 240, .15)'],
@@ -182,11 +247,30 @@ class FestiveTheme
         self::$custom = null;
     }
 
+    private static ?bool $effects = null;
+
+    /** Moving effects on? On unless an admin switched them off. */
+    public static function effectsEnabled(): bool
+    {
+        if (self::$effects === null) {
+            self::$effects = (string) Setting::value(self::EFFECTS_SETTING, '1') !== '0';
+        }
+
+        return self::$effects;
+    }
+
+    public static function saveEffects(bool $on, ?\App\Models\User $by = null): void
+    {
+        Setting::put(self::EFFECTS_SETTING, $on ? '1' : '0', $by);
+        self::$effects = null;
+    }
+
     /** For long-running processes and tests: read the settings again next time. */
     public static function forget(): void
     {
         self::$currentKey = null;
         self::$custom = null;
+        self::$effects = null;
     }
 
     public static function current(): array
@@ -222,7 +306,72 @@ class FestiveTheme
             'photo' => $custom['photo'],
             'photoUrl' => $photoUrl,
             'color' => $color,
+            'celebration' => [
+                'bunting' => ['style' => 'flags', 'colors' => [$color, '#ffffff', self::mixWithWhite($color, .45), '#f2c94c']],
+                'layers' => [
+                    ['motion' => 'fall', 'glyphs' => [], 'colors' => [$color, self::mixWithWhite($color, .45), '#ffffff', '#f2c94c'], 'count' => 26, 'size' => [6, 11], 'speed' => [7, 13]],
+                    ['motion' => 'twinkle', 'glyphs' => ['✦'], 'colors' => ['#ffffff', '#fde68a'], 'count' => 10, 'size' => [10, 16], 'speed' => [2, 4]],
+                ],
+                'confetti' => [$color, self::mixWithWhite($color, .45), '#ffffff', '#f2c94c'],
+            ],
         ];
+    }
+
+    /**
+     * Bunting across the top of the header band, as a 120 x 34 tile that
+     * repeats sideways: a drooping string with flags, lights, marigolds or lanterns.
+     */
+    private static function buntingSvg(array $bunting): string
+    {
+        $colors = array_values($bunting['colors']);
+        $color = fn (int $i) => $colors[$i % count($colors)];
+        // The string droops from y=3 at the tile edges to y=13 in the middle.
+        $y = fn (float $x) => (function (float $t) {
+            return (1 - $t) ** 2 * 3 + 2 * (1 - $t) * $t * 23 + $t ** 2 * 3;
+        })($x / 120);
+        $f = fn (float $n) => rtrim(rtrim(number_format($n, 1, '.', ''), '0'), '.');
+
+        $svg = '<path d="M0 3Q60 23 120 3" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="1.2"/>';
+
+        switch ($bunting['style']) {
+            case 'lights':
+                foreach ([15, 45, 75, 105] as $i => $x) {
+                    $top = $y($x);
+                    $svg .= '<circle cx="' . $x . '" cy="' . $f($top + 8) . '" r="8" fill="' . $color($i) . '" opacity=".28"/>'
+                        . '<rect x="' . ($x - 2) . '" y="' . $f($top) . '" width="4" height="3.5" rx="1" fill="#1f2937"/>'
+                        . '<ellipse cx="' . $x . '" cy="' . $f($top + 8.5) . '" rx="3.6" ry="5.4" fill="' . $color($i) . '"/>';
+                }
+                break;
+
+            case 'garland':
+                foreach (range(0, 11) as $i) {
+                    $x = 5 + $i * 10;
+                    $svg .= '<circle cx="' . $x . '" cy="' . $f($y($x) + 1) . '" r="5.2" fill="' . $color($i) . '"/>'
+                        . '<circle cx="' . $x . '" cy="' . $f($y($x) + 1) . '" r="1.8" fill="#9a3412" opacity=".55"/>';
+                }
+                // A hanging marigold string in the middle of each droop.
+                $svg .= '<path d="M60 18v8" stroke="#fde68a" stroke-width="1"/><circle cx="60" cy="28" r="3.6" fill="' . $color(0) . '"/>';
+                break;
+
+            case 'lanterns':
+                foreach ([30, 90] as $i => $x) {
+                    $top = $y($x);
+                    $svg .= '<path d="M' . $x . ' ' . $f($top) . 'v5" stroke="#fde68a" stroke-width="1"/>'
+                        . '<circle cx="' . $x . '" cy="' . $f($top + 14) . '" r="11" fill="' . $color($i) . '" opacity=".22"/>'
+                        . '<rect x="' . ($x - 3.5) . '" y="' . $f($top + 5) . '" width="7" height="2.5" rx="1" fill="#fde68a"/>'
+                        . '<path d="M' . ($x - 5) . ' ' . $f($top + 8) . 'h10l-1.5 12h-7z" fill="' . $color($i) . '"/>'
+                        . '<rect x="' . ($x - 2) . '" y="' . $f($top + 11) . '" width="4" height="6" rx="1" fill="#fff7d6" opacity=".85"/>';
+                }
+                break;
+
+            default: // flags
+                foreach ([15, 45, 75, 105] as $i => $x) {
+                    $top = $y($x) - .5;
+                    $svg .= '<path d="M' . ($x - 10) . ' ' . $f($top) . 'h20l-10 16z" fill="' . $color($i) . '"/>';
+                }
+        }
+
+        return $svg;
     }
 
     /** Lighter version of a colour, so a dark accent still reads on dark pages. */
@@ -238,13 +387,27 @@ class FestiveTheme
 
     private static function shape(string $key, array $theme): array
     {
+        $celebration = $theme['celebration'] ?? self::CELEBRATIONS[$key] ?? null;
+
         return $theme + [
             'key' => $key,
             'isFestive' => $key !== self::DEFAULT,
             // CSS background-image value for the pattern tile, or null.
             'patternUrl' => $theme['pattern']
-                ? 'url("data:image/svg+xml,' . rawurlencode('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120">' . $theme['pattern'] . '</svg>') . '")'
+                ? self::svgUrl(120, 120, $theme['pattern'])
+                : null,
+            'celebration' => $celebration,
+            // CSS background-image value for the bunting tile (120 x 34), or null.
+            'buntingUrl' => $celebration
+                ? self::svgUrl(120, 34, self::buntingSvg($celebration['bunting']))
                 : null,
         ];
+    }
+
+    private static function svgUrl(int $width, int $height, string $content): string
+    {
+        return 'url("data:image/svg+xml,' . rawurlencode(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="' . $width . '" height="' . $height . '" viewBox="0 0 ' . $width . ' ' . $height . '">' . $content . '</svg>'
+        ) . '")';
     }
 }

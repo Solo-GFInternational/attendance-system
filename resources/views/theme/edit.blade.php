@@ -55,9 +55,32 @@
             height: 118px;
             padding: 14px 16px;
             color: #ffffff;
-            background-size: 120px 120px, cover, cover;
-            background-repeat: repeat, no-repeat, no-repeat;
-            background-position: 0 0, center, center;
+            /* bunting, pattern, band (Custom with a photo: wash, photo) */
+            background-size: 120px 34px, 120px 120px, cover, cover;
+            background-repeat: repeat-x, repeat, no-repeat, no-repeat;
+            background-position: 0 0, 0 0, center, center;
+        }
+
+        .theme-effects {
+            display: flex;
+            align-items: flex-start;
+            gap: 12px;
+            margin-top: 24px;
+            padding: 16px 20px;
+            border: 1px solid var(--gf-border);
+            border-radius: 14px;
+        }
+
+        .theme-effects .form-check-input {
+            width: 2.6em;
+            height: 1.4em;
+            margin-top: 2px;
+            flex-shrink: 0;
+        }
+
+        .theme-effects strong {
+            display: block;
+            color: var(--gf-text);
         }
 
         .custom-panel {
@@ -162,7 +185,7 @@
             </p>
 
             @if (session('success'))
-                <div class="alert alert-success">{{ session('success') }}</div>
+                <div class="alert alert-success" data-celebrate>{{ session('success') }}</div>
             @endif
 
             @if ($errors->any())
@@ -185,7 +208,7 @@
                             <input type="radio" name="theme" value="{{ $key }}" @checked(old('theme', $currentKey) === $key)>
 
                             <div class="theme-preview" @if ($key === 'custom') id="customPreview" @endif
-                                 style="background-image: {{ $theme['patternUrl'] ? $theme['patternUrl'] . ', ' : '' }}{{ $theme['hero'] }};">
+                                 style="background-image: {{ $theme['buntingUrl'] ?? 'none' }}, {{ $theme['patternUrl'] ?? 'none' }}, {{ $theme['hero'] }};">
                                 @if ($theme['emoji'])
                                     <span class="theme-preview-emoji" aria-hidden="true">{{ $theme['emoji'] }}</span>
                                 @endif
@@ -249,6 +272,20 @@
                     </div>
                 </div>
 
+                <div class="theme-effects form-switch">
+                    <input type="hidden" name="effects" value="0">
+                    <input class="form-check-input" type="checkbox" role="switch" id="effects" name="effects" value="1"
+                           @checked(old('effects', $effects ? '1' : '0') === '1')>
+                    <label for="effects">
+                        <strong>Celebration effects</strong>
+                        <span class="text-muted small">
+                            Falling snow, fireworks, sparkles and petals in the header, and a burst of confetti
+                            when someone is recognised or signs in. Turn off for a calmer look; the colours and
+                            bunting stay. Devices set to reduce motion never show them.
+                        </span>
+                    </label>
+                </div>
+
                 <div class="d-flex flex-wrap align-items-center gap-3 mt-4">
                     <button type="submit" class="btn btn-primary px-4">Save Theme</button>
 
@@ -286,6 +323,8 @@
         const submit = form.querySelector('button[type="submit"]');
 
         const WASH = 'linear-gradient(180deg, rgba(10, 18, 35, .45) 0%, rgba(10, 18, 35, .72) 100%)';
+        // Bunting in the saved colour (redrawn in the new colour after saving).
+        const BUNTING = @json($themes['custom']['buntingUrl'] ?? 'none') + ', none, ';
         const savedPhoto = @json($custom['photo'] ? route('theme.photo', $custom['photo']) : null);
         let newPhoto = null;
         let resizing = null;
@@ -296,9 +335,9 @@
 
         function draw() {
             const url = newPhoto || (savedPhoto && !(remove && remove.checked) ? savedPhoto : null);
-            preview.style.backgroundImage = url
+            preview.style.backgroundImage = BUNTING + (url
                 ? WASH + ', url("' + url + '")'
-                : 'linear-gradient(135deg, #0f1f3d 0%, ' + color.value + ' 100%)';
+                : 'linear-gradient(135deg, #0f1f3d 0%, ' + color.value + ' 100%)');
             previewGreeting.textContent = greeting.value.trim() || @json(\App\Support\FestiveTheme::CUSTOM_DEFAULTS['greeting']);
         }
 
