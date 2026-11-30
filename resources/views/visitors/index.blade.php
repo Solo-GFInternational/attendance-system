@@ -230,7 +230,7 @@
         </div>
 
         @if (session('success'))
-            <div class="k-alert success">
+            <div class="k-alert success" data-celebrate>
                 @include('partials.kiosk-icon', ['name' => 'check'])
                 <div>{{ session('success') }}</div>
             </div>

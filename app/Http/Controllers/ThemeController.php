@@ -22,6 +22,7 @@ class ThemeController extends Controller
             'themes' => FestiveTheme::all(),
             'currentKey' => FestiveTheme::currentKey(),
             'custom' => FestiveTheme::customSettings(),
+            'effects' => FestiveTheme::effectsEnabled(),
             'setting' => $setting,
         ]);
     }
@@ -34,6 +35,7 @@ class ThemeController extends Controller
             'custom_color' => ['nullable', 'string', 'regex:/^#[0-9a-fA-F]{6}$/'],
             'custom_photo' => ['nullable', 'file', 'mimes:jpg,jpeg,png,webp', 'max:2048'],
             'remove_photo' => ['nullable', 'boolean'],
+            'effects' => ['nullable', 'boolean'],
         ], [
             'theme.*' => 'Choose one of the themes shown.',
             'custom_greeting.required' => 'Enter the greeting text for the Custom theme.',
@@ -46,6 +48,11 @@ class ThemeController extends Controller
         ]);
 
         $this->saveCustom($request, $validated, $photos);
+
+        // Only when the form sent it, so older forms / requests leave it as it was.
+        if ($request->has('effects') && $request->boolean('effects') !== FestiveTheme::effectsEnabled()) {
+            FestiveTheme::saveEffects($request->boolean('effects'), $request->user());
+        }
 
         FestiveTheme::save($validated['theme'], $request->user());
 
