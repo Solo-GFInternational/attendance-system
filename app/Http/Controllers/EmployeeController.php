@@ -240,12 +240,24 @@ public function import(Request $request)
 
     $file = $request->file('csv_file');
 
-    $handle = fopen($file->getRealPath(), 'r');
+    // getPathname(), not getRealPath(): on the IIS server realpath() cannot
+    // see into PHP's upload folder and returns false, although the file
+    // itself can be read.
+    $path = $file->getPathname();
+
+    $handle = $path !== '' && is_readable($path)
+        ? @fopen($path, 'r')
+        : false;
 
     if (!$handle) {
+        report(new \RuntimeException(
+            'Employee import: cannot read the uploaded file at "' . $path . '". ' .
+            'Check upload_tmp_dir in php.ini and that the web server account can read it.'
+        ));
+
         return back()->with(
             'error',
-            'Unable to open the CSV file.'
+            'The server could not read the uploaded file. Please try again, or ask IT to check the server upload folder.'
         );
     }
 

@@ -25,7 +25,11 @@ class CustomThemePhoto
 
     public function store(UploadedFile $file): string
     {
-        $image = @imagecreatefromstring((string) file_get_contents($file->getRealPath()));
+        // getPathname(), not getRealPath(): on the IIS server realpath()
+        // cannot see into PHP's upload folder and returns false.
+        $path = $file->getPathname();
+
+        $image = @imagecreatefromstring((string) @file_get_contents($path));
 
         if ($image === false) {
             throw ValidationException::withMessages([
@@ -33,7 +37,7 @@ class CustomThemePhoto
             ]);
         }
 
-        $image = $this->upright($image, $file->getRealPath());
+        $image = $this->upright($image, $path);
 
         $width = imagesx($image);
         $height = imagesy($image);
