@@ -128,4 +128,17 @@ return [
         'store' => env('APP_MAINTENANCE_STORE', 'database'),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Dummy Data Password
+    |--------------------------------------------------------------------------
+    |
+    | Password given to the core and demo accounts by `php artisan
+    | app:dummy-data` (development only). Read through config, not env(), so
+    | it still resolves when the config is cached.
+    |
+    */
+
+    'dummy_data_password' => env('DUMMY_DATA_PASSWORD'),
+
 ];
