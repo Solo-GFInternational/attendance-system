@@ -2,7 +2,9 @@
 // so the tablet downloads it once and registration shares the same models.
 const faceapi = window.faceapi;
 
-const MODEL_URL = '/models';
+// Set by the page with asset('models'), so it includes the app's sub-folder
+// (e.g. /attendance-system on the dev server). '/models' is the old default.
+const MODEL_URL = window.FACE_MODEL_URL || '/models';
 
 // Smaller detector input = much faster on tablets. The face must fill at
 // least 18% of the frame width anyway, so 320 finds it easily. The face
