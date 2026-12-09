@@ -293,3 +293,88 @@ test('the dummy data seeder is idempotent', function () {
         ->and(Attendance::count())->toBe(29)
         ->and(hash('sha256', DB::table('employees')->where('employee_code', 'S1')->value('face_descriptor')))->toBe(hash('sha256', $raw));
 });
+
+/**
+ * Sites with gaps in their ids, the lowest one inactive, inserted with
+ * explicit ids the same way the reset puts them back.
+ */
+function insertSites(): array
+{
+    $sites = [
+        ['id' => 3, 'name' => 'Old Depot', 'code' => 'OLD', 'active' => false, 'created_at' => '2026-09-29 10:00:00', 'updated_at' => '2026-10-01 11:00:00'],
+        ['id' => 7, 'name' => 'Main Bakery', 'code' => 'MB', 'active' => true, 'created_at' => '2026-09-30 09:00:00', 'updated_at' => '2026-09-30 09:00:00'],
+        ['id' => 12, 'name' => 'Dairy Plant', 'code' => 'DP-2', 'active' => true, 'created_at' => '2026-10-02 08:30:00', 'updated_at' => '2026-10-02 08:30:00'],
+    ];
+
+    DummyDataSeeder::restoreSites($sites);
+
+    return $sites;
+}
+
+test('existing sites are kept with the same ids and the kept people stay on their own site', function () {
+    $admin = User::factory()->create(['is_admin' => true]);
+    $sites = insertSites();
+
+    insertEmployee('S1', 'Shahil Kumar', fakeDescriptor(1), ['site_id' => 12]);
+    insertEmployee('S2', 'Ritish Chand', fakeDescriptor(2), ['site_id' => 3]); // inactive, but kept
+    insertEmployee('S3', 'Adrian Anthony', fakeDescriptor(3)); // no site
+    insertEmployee('S4', 'Solomone Tuilagivou', fakeDescriptor(4), ['site_id' => 7]);
+    $faces = DB::table('employees')->orderBy('employee_code')->pluck('face_descriptor', 'employee_code');
+
+    runDummyData($this, $admin->email)
+        ->expectsOutputToContain('Site (kept, same id)')
+        ->expectsOutputToContain('Dairy Plant')
+        ->doesntExpectOutputToContain('Demo Site')
+        ->assertSuccessful();
+
+    $after = DB::table('sites')->orderBy('id')->get(['id', 'name', 'code', 'active']);
+
+    expect($after->map(fn ($s) => [(int) $s->id, $s->name, $s->code, (bool) $s->active])->all())
+        ->toBe(array_map(fn ($s) => [$s['id'], $s['name'], $s['code'], $s['active']], $sites))
+        ->and(Site::where('code', DummyDataSeeder::SITE['code'])->exists())->toBeFalse();
+
+    $siteOf = fn (string $code) => (int) Employee::where('employee_code', $code)->value('site_id');
+
+    // Kept people back on their own site; the one without a site and the
+    // fictional employees go to the first active site (7, not inactive 3).
+    expect($siteOf('S1'))->toBe(12)
+        ->and($siteOf('S2'))->toBe(3)
+        ->and($siteOf('S4'))->toBe(7)
+        ->and($siteOf('S3'))->toBe(7)
+        ->and($siteOf('DEMO-001'))->toBe(7)
+        ->and($siteOf('DEMO-002'))->toBe(7)
+        ->and(Employee::count())->toBe(6)
+        ->and(Attendance::count())->toBe(29);
+
+    foreach ($faces as $code => $raw) {
+        expect(hash('sha256', DB::table('employees')->where('employee_code', $code)->value('face_descriptor')))
+            ->toBe(hash('sha256', $raw));
+    }
+
+    // A site added afterwards gets the next id, not one that is taken.
+    expect(Site::create(['name' => 'New Site', 'code' => 'NEW'])->id)->toBe(13);
+});
+
+test('a demo site is created only when there were no sites at all', function () {
+    $admin = User::factory()->create(['is_admin' => true]);
+
+    runDummyData($this, $admin->email)
+        ->expectsOutputToContain('Site (created: there were no sites)')
+        ->assertSuccessful();
+
+    $site = Site::sole();
+
+    expect($site->code)->toBe(DummyDataSeeder::SITE['code'])
+        ->and((bool) $site->active)->toBeTrue()
+        ->and(Employee::where('site_id', $site->id)->count())->toBe(6);
+});
+
+test('the seeder puts everyone on the existing first active site and keeps it idempotent', function () {
+    insertSites();
+
+    $this->seed(DummyDataSeeder::class);
+    $this->seed(DummyDataSeeder::class);
+
+    expect(Site::count())->toBe(3)
+        ->and(Employee::where('site_id', 7)->count())->toBe(6);
+});

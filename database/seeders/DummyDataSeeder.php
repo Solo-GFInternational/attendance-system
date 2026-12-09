@@ -16,17 +16,22 @@ use Throwable;
 
 /**
  * Dummy data for local testing: the four core admin logins, two demo
- * logins, one site, six employees and their attendance for the past five
- * working days.
+ * logins, six employees and their attendance for the past five working
+ * days.
  *
  * Four of the employees are real people whose registered faces are kept
  * across a reset (see KEPT_EMPLOYEES): app:dummy-data reads them with
  * captureKeptEmployees() before migrate:fresh and hands them to
  * keepEmployees(), so they are still recognised at the kiosk afterwards.
  *
+ * Sites are kept the same way (captureSites() / keepSites()), with the
+ * same ids: a kiosk tablet remembers its site by row id (the kiosk_site
+ * cookie, see RestoreKioskSite), so existing tablets keep working. Only
+ * when there are no sites at all is the Demo Site (SITE) created.
+ *
  * Run by `php artisan app:dummy-data` after migrate:fresh. Not part of
  * DatabaseSeeder's default run. Safe to run again: rows are matched on
- * email / site code / employee code / employee + date.
+ * email / site id or code / employee code / employee + date.
  */
 class DummyDataSeeder extends Seeder
 {
@@ -49,6 +54,7 @@ class DummyDataSeeder extends Seeder
         ['name' => 'Demo User', 'email' => 'demo.user@gfinternational.com.au', 'is_admin' => false],
     ];
 
+    /** Created only when the database has no sites at all. */
     public const SITE = ['name' => 'Demo Site', 'code' => 'DEMO'];
 
     /**
@@ -158,6 +164,35 @@ class DummyDataSeeder extends Seeder
     private array $keptResults = [];
 
     /**
+     * Sites as read by captureSites() (raw rows, all columns); null = use
+     * whatever sites the database has when the seeder runs.
+     *
+     * @var array<int, array<string, mixed>>|null
+     */
+    private ?array $sites = null;
+
+    /** True when the last run created the Demo Site because no sites existed. */
+    private bool $createdDemoSite = false;
+
+    /**
+     * Recreate these sites, with the same ids (captured before the wipe).
+     *
+     * @param  array<int, array<string, mixed>>  $sites
+     */
+    public function keepSites(array $sites): static
+    {
+        $this->sites = $sites;
+
+        return $this;
+    }
+
+    /** Whether the last run had to create the Demo Site. */
+    public function createdDemoSite(): bool
+    {
+        return $this->createdDemoSite;
+    }
+
+    /**
      * Use these kept employees (captured before the database was wiped).
      *
      * @param  array<string, array<string, mixed>|null>  $kept
@@ -200,15 +235,21 @@ class DummyDataSeeder extends Seeder
             )->forceFill(['email_verified_at' => now()])->save();
         }
 
-        $site = Site::updateOrCreate(
-            ['code' => self::SITE['code']],
-            ['name' => self::SITE['name'], 'active' => true]
-        );
+        // Sites first: employees.site_id references them. Sites themselves
+        // reference no other table.
+        if ($this->sites !== null) {
+            self::restoreSites($this->sites);
+        }
+
+        $site = $this->defaultSite();
 
         $employees = []; // schedule key => Employee
 
         foreach (self::KEPT_EMPLOYEES as $key => $person) {
-            $employees[$key] = $this->restoreKeptEmployee($person, $kept[$key] ?? null, $site);
+            $row = $kept[$key] ?? null;
+            $ownSite = isset($row['site_id']) ? Site::find((int) $row['site_id']) : null;
+
+            $employees[$key] = $this->restoreKeptEmployee($person, $row, $ownSite ?? $site);
         }
 
         foreach (self::EMPLOYEES as $data) {
@@ -219,6 +260,103 @@ class DummyDataSeeder extends Seeder
         }
 
         $this->seedAttendance($employees);
+    }
+
+    /**
+     * The site for the fictional employees and for kept people whose own
+     * site is gone: the first active site by id (or, if every site is
+     * inactive, the first site by id). Only when there are no sites at all
+     * is the Demo Site created.
+     */
+    private function defaultSite(): Site
+    {
+        $site = Site::where('active', true)->orderBy('id')->first()
+            ?? Site::orderBy('id')->first();
+
+        if ($site) {
+            return $site;
+        }
+
+        $this->createdDemoSite = true;
+
+        return Site::create(self::SITE + ['active' => true]);
+    }
+
+    /**
+     * Read every row of the sites table, all columns, in memory only.
+     * Never throws: a missing table gives no sites.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public static function captureSites(): array
+    {
+        try {
+            if (! Schema::hasTable('sites')) {
+                return [];
+            }
+
+            return DB::table('sites')->orderBy('id')->get()
+                ->map(fn ($row) => (array) $row)->all();
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * Insert the captured sites with their original ids. A site whose id is
+     * already there (a second run) is left as it is. Columns the current
+     * schema does not have are dropped.
+     *
+     * On SQL Server an explicit id needs IDENTITY_INSERT, set on the same
+     * connection around the insert (unprepared, so it applies to the
+     * session and not just one statement). PostgreSQL's sequence is moved
+     * past the highest id afterwards. MySQL/MariaDB and SQLite accept
+     * explicit ids and advance their counters by themselves.
+     *
+     * @param  array<int, array<string, mixed>>  $sites
+     */
+    public static function restoreSites(array $sites): void
+    {
+        $columns = Schema::getColumnListing('sites');
+        $existing = DB::table('sites')->pluck('id')->map(fn ($id) => (int) $id)->all();
+
+        $rows = [];
+
+        foreach ($sites as $site) {
+            if (! isset($site['id']) || in_array((int) $site['id'], $existing, true)) {
+                continue;
+            }
+
+            $rows[] = array_intersect_key($site, array_flip($columns));
+        }
+
+        if ($rows === []) {
+            return;
+        }
+
+        $connection = DB::connection();
+        $driver = $connection->getDriverName();
+        $table = $connection->getQueryGrammar()->wrapTable('sites');
+
+        if ($driver === 'sqlsrv') {
+            $connection->unprepared("SET IDENTITY_INSERT {$table} ON");
+        }
+
+        try {
+            foreach ($rows as $row) {
+                $connection->table('sites')->insert($row);
+            }
+        } finally {
+            if ($driver === 'sqlsrv') {
+                $connection->unprepared("SET IDENTITY_INSERT {$table} OFF");
+            }
+        }
+
+        if ($driver === 'pgsql') {
+            $connection->statement(
+                "SELECT setval(pg_get_serial_sequence('sites', 'id'), (SELECT MAX(id) FROM {$table}))"
+            );
+        }
     }
 
     /**
@@ -239,7 +377,7 @@ class DummyDataSeeder extends Seeder
             }
 
             $wanted = array_intersect(
-                ['id', 'employee_code', 'name', 'department', 'designation', 'status', 'face_descriptor', 'face_registered_at'],
+                ['id', 'employee_code', 'name', 'department', 'designation', 'site_id', 'status', 'face_descriptor', 'face_registered_at'],
                 Schema::getColumnListing('employees')
             );
 
@@ -261,6 +399,7 @@ class DummyDataSeeder extends Seeder
                     'name' => $row->name,
                     'department' => $row->department ?? null,
                     'designation' => $row->designation ?? null,
+                    'site_id' => $row->site_id ?? null,
                     'status' => $row->status ?? 'Active',
                     'face_descriptor' => $row->face_descriptor ?? null,
                     'face_registered_at' => $row->face_registered_at ?? null,
@@ -300,7 +439,7 @@ class DummyDataSeeder extends Seeder
     }
 
     /**
-     * Recreate one kept employee on the demo site. Face data is written as
+     * Recreate one kept employee on the given site. Face data is written as
      * the raw column value (not through the model's array cast) so it stays
      * byte-for-byte identical to what was read.
      *
