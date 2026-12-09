@@ -19,9 +19,11 @@ Pint (code style) isn't checked because the existing code isn't Pint-formatted.
 
 ### GitHub (repo Settings)
 
+There are two targets, **production** and **development**, each a separate server with its own runner. Do the steps below once per server.
+
 1. **Actions > Runners > New self-hosted runner** (Windows x64). Copy the `config.cmd` token for the server step below.
-2. **Secrets and variables > Actions > Variables**: add `APP_PATH` = the app folder on the server, e.g. `C:\inetpub\attendance-system`.
-3. **Environments**: create `production`. Optionally add yourself as a required reviewer, so each deploy waits for an approval click.
+2. **Environments**: create `production` and `development`. In each, add two variables: `APP_PATH` = the app folder on that server (e.g. `C:\inetpub\attendance-system`) and `APP_COMPUTER` = that server's `$env:COMPUTERNAME`. The deploy stops at its first step if the runner isn't on that computer. Optionally add yourself as a required reviewer on `production`, so each production deploy waits for an approval click.
+3. After setting up a runner, run **Actions > runner-check > Run workflow** for that target. It is read-only and lists OK / FAIL for everything the deploy needs, including the runner account's database login.
 4. **Actions > General**: make sure Actions are allowed for this repo. Workflow permissions can stay "Read repository contents".
 
 ### Server (PowerShell as Administrator)
@@ -29,11 +31,14 @@ Pint (code style) isn't checked because the existing code isn't Pint-formatted.
 **a. Install the runner** in its own folder, separate from any other repo's runner:
 
 ```powershell
-mkdir C:\actions-runner\attendance-system; cd C:\actions-runner\attendance-system
-# download + extract the runner zip exactly as GitHub's "New self-hosted runner" page shows, then:
+mkdir C:\actions-runner-attendance; cd C:\actions-runner-attendance
+# download + extract the runner zip exactly as GitHub's "New self-hosted runner" page shows, then
+# (production: name and label attendance-system-prod; development: attendance-system-dev):
 .\config.cmd --url https://github.com/Solo-GFInternational/attendance-system --token <TOKEN> `
-  --name attendance-server --labels attendance-system --runasservice
+  --name attendance-system-dev --labels attendance-system-dev --runasservice
 ```
+
+Never copy a runner folder to another server (for example by cloning the server): the copy shares the original's registration, so either machine could pick up the other's deploys. On a cloned server, delete the copied runner's service and folder (do **not** run `config.cmd remove`, which unregisters the original too) and register a new one.
 
 The runner's Windows account needs to write the app folder and restart IIS app pools. If the site-visit or tender-management runners already run on this server, use the same account they use (`--windowslogonaccount`).
 

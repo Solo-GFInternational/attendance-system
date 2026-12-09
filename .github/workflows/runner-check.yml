@@ -1,0 +1,191 @@
+# Read-only check of a deploy runner: runs on the chosen server's runner, as
+# the account its service runs as, and reports whether each thing the deploy
+# (deploy.yml) needs would work. It changes nothing on the server, except
+# writing and at once deleting one empty test file per folder.
+#
+# On the development server it also checks the .env is safe for a dev copy
+# (APP_ENV, outgoing mail). It only reports whether DUMMY_DATA_PASSWORD is
+# set, never its value.
+#
+# Run it from the Actions tab (runner-check > Run workflow) after installing
+# a runner or changing its service account. It also runs once by itself
+# (against development) when this file is pushed on the branch that adds it.
+name: runner-check
+run-name: check the ${{ inputs.target || 'development' }} runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Which server''s runner to check'
+        type: choice
+        options:
+          - development
+          - production
+        default: development
+  push:
+    branches: [chore/separate-deploy-runners]
+    paths: [.github/workflows/runner-check.yml]
+
+permissions:
+  contents: read
+  actions: read   # the deploy reads tests.yml runs through the API; checked below
+
+jobs:
+  check:
+    runs-on:
+      - self-hosted
+      - windows
+      - ${{ (inputs.target || 'development') == 'production' && 'attendance-system-prod' || 'attendance-system-dev' }}
+    environment: ${{ inputs.target || 'development' }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: powershell
+
+    steps:
+      - name: Check what the deploy needs
+        env:
+          TARGET: ${{ inputs.target || 'development' }}
+          APP_PATH: ${{ vars.APP_PATH }}
+          EXPECTED_COMPUTER: ${{ vars.APP_COMPUTER }}
+          APP_POOL: 'attendance'
+          GH_TOKEN: ${{ github.token }}
+          GIT_TERMINAL_PROMPT: '0'
+          GCM_INTERACTIVE: 'never'
+        run: |
+          # GitHub runs PowerShell steps with 'Stop', which would turn git's
+          # ordinary progress messages (written to stderr) into failures.
+          $ErrorActionPreference = 'Continue'
+          $results = [System.Collections.Generic.List[object]]::new()
+          function Add-Result([string] $name, [string] $result, [string] $detail) {
+            $results.Add([pscustomobject]@{ Check = $name; Result = $result; Detail = "$detail".Trim() })
+          }
+          function Test-Step([string] $name, [scriptblock] $test) {
+            try {
+              $detail = & $test 2>&1 | Out-String
+              $ok = $LASTEXITCODE -in @($null, 0)
+            } catch {
+              $detail = $_.Exception.Message
+              $ok = $false
+            }
+            $global:LASTEXITCODE = 0
+            Add-Result $name $(if ($ok) { 'OK' } else { 'FAIL' }) $detail
+          }
+          # Last uncommented KEY=value line in .env, unquoted. $null if absent.
+          function Get-EnvValue([string] $key) {
+            $line = Get-Content '.env' | Where-Object { $_ -match "^\s*$key\s*=" } | Select-Object -Last 1
+            if (-not $line) { return $null }
+            ($line -split '=', 2)[1].Trim().Trim('"').Trim("'")
+          }
+
+          "Target:       $env:TARGET"
+          "Running as:   $(whoami)"
+          "Computer:     $env:COMPUTERNAME (expected '$env:EXPECTED_COMPUTER')"
+          "App folder:   $env:APP_PATH"
+          ""
+
+          Test-Step 'Computer name matches APP_COMPUTER' {
+            if (-not $env:EXPECTED_COMPUTER) { throw 'APP_COMPUTER is not set on this environment' }
+            if ($env:COMPUTERNAME -ne $env:EXPECTED_COMPUTER) { throw "this is $env:COMPUTERNAME" }
+            'matches'
+          }
+
+          Test-Step 'Runs as an Administrator (IIS app pool)' {
+            $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+            if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'not in the local Administrators group' }
+            'yes'
+          }
+
+          Test-Step 'App folder exists and is a git clone (APP_PATH)' {
+            if (-not $env:APP_PATH) { throw 'APP_PATH is not set on this environment' }
+            if (-not (Test-Path (Join-Path $env:APP_PATH 'artisan'))) { throw "no artisan file in '$env:APP_PATH'" }
+            if (-not (Test-Path (Join-Path $env:APP_PATH '.git'))) { throw "'$env:APP_PATH' is not a git clone (see docs/DEPLOYMENT.md)" }
+            'found'
+          }
+
+          if (Test-Path (Join-Path "$env:APP_PATH" 'artisan')) {
+            Set-Location $env:APP_PATH
+
+            Test-Step 'git can read the app folder (ownership / safe.directory)' { git status --short --branch }
+
+            # The same way deploy.yml fetches: with this run's token, not a
+            # sign-in saved in the runner account's Credential Manager.
+            Test-Step 'git can reach GitHub (fetch with the run token, dry run)' {
+              $auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:GH_TOKEN"))
+              git -c credential.helper= -c "http.extraheader=AUTHORIZATION: basic $auth" fetch --dry-run origin main
+            }
+
+            foreach ($folder in 'storage\app', 'storage\framework', 'storage\logs', 'bootstrap\cache', 'vendor', 'public\build') {
+              Test-Step "Can write to $folder" {
+                if (-not (Test-Path $folder)) { throw 'folder missing' }
+                $file = Join-Path $folder ".runner-check-$([guid]::NewGuid().ToString('N')).tmp"
+                New-Item -ItemType File -Path $file -ErrorAction Stop | Out-Null
+                Remove-Item $file -ErrorAction Stop
+                'yes'
+              }
+            }
+
+            Test-Step 'php runs and loads the app (artisan --version)' { php artisan --version }
+
+            # The deploy migrates as this account, so it needs its own SQL
+            # login. migrate:status only reads.
+            Test-Step 'This account can reach the database (migrate:status)' { php artisan migrate:status --no-ansi }
+
+            if (Test-Path '.env') {
+              $appEnv = Get-EnvValue 'APP_ENV'
+
+              if ($env:TARGET -eq 'production') {
+                Test-Step 'APP_ENV is production' {
+                  if ($appEnv -ne 'production') { throw "APP_ENV is '$appEnv'" }
+                  'yes'
+                }
+              } else {
+                Test-Step 'APP_ENV is not production (dev server)' {
+                  if ($appEnv -eq 'production') { throw "APP_ENV is 'production'. Set it to 'development', then php artisan optimize:clear and optimize." }
+                  "APP_ENV is '$appEnv'"
+                }
+
+                $mailer = Get-EnvValue 'MAIL_MAILER'
+                Add-Result 'Outgoing mail (dev server)' $(if ($mailer -in 'log', 'array') { 'OK' } else { 'WARN' }) $(if ($mailer -in 'log', 'array') { "MAIL_MAILER is '$mailer'" } else { "MAIL_MAILER is '$mailer': emails would really be sent. 'log' is safer on dev." })
+
+                $dummy = Get-EnvValue 'DUMMY_DATA_PASSWORD'
+                Add-Result 'DUMMY_DATA_PASSWORD is set (for app:dummy-data)' $(if ($dummy) { 'OK' } else { 'WARN' }) $(if ($dummy) { 'set' } else { 'not set: app:dummy-data will refuse to run until it is' })
+              }
+            } else {
+              Add-Result '.env exists' 'FAIL' 'no .env file in the app folder'
+            }
+          }
+
+          Test-Step 'composer is on PATH' { composer --version }
+          Test-Step 'npm is on PATH' { npm --version }
+
+          # The deploy refuses a commit whose tests.yml run didn't pass; it
+          # asks the GitHub API, so this server must reach api.github.com.
+          Test-Step 'Can reach the GitHub API (tests check)' {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+            $runs = Invoke-RestMethod -Uri "https://api.github.com/repos/${{ github.repository }}/actions/workflows/tests.yml/runs?branch=main&per_page=1" -Headers $headers -UseBasicParsing -ErrorAction Stop
+            "latest tests run on main: $(@($runs.workflow_runs)[0].conclusion)"
+          }
+
+          Test-Step 'Can read the IIS app pool (needs Administrator)' {
+            Import-Module WebAdministration -ErrorAction Stop
+            "$env:APP_POOL`: $((Get-WebAppPoolState -Name $env:APP_POOL -ErrorAction Stop).Value)"
+          }
+
+          ""
+          foreach ($result in $results) {
+            "[$($result.Result)] $($result.Check)"
+            if ($result.Detail) { $result.Detail -split "`n" | ForEach-Object { "         $_" } }
+          }
+
+          $failed = @($results | Where-Object Result -eq 'FAIL').Count
+          $warned = @($results | Where-Object Result -eq 'WARN').Count
+          ""
+          if ($failed) {
+            "::error::$failed check(s) failed. The deploy would fail on this runner until they're fixed (see above)."
+            exit 1
+          }
+          if ($warned) { "::warning::$warned warning(s): the deploy would work, but see the WARN lines above." }
+          'Every required check passed: this runner can run the deploy.'
