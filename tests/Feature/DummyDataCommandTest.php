@@ -1,11 +1,15 @@
 <?php
 
 use App\Models\Attendance;
+use App\Models\AttendanceOuting;
 use App\Models\Employee;
+use App\Models\Site;
 use App\Models\User;
+use App\Services\FaceMatcher;
 use Database\Seeders\DummyDataSeeder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Testing\PendingCommand;
 
 const DUMMY_TEST_PASSWORD = 'dummy-test-password';
 
@@ -80,24 +84,60 @@ test('on an empty users table only a core email with the dummy password is accep
     expect(User::count())->toBe(0);
 });
 
+/**
+ * A fake 128-number face descriptor, stored the way the app stores one
+ * (json_encode'd into the array-cast column, so the column holds a JSON
+ * string). Never a real person's face.
+ */
+function fakeDescriptor(int $seed): string
+{
+    mt_srand($seed);
+    $values = array_map(fn () => round(mt_rand(-1000000, 1000000) / 10000000, 8), range(1, 128));
+    mt_srand();
+
+    return json_encode(json_encode($values));
+}
+
+/**
+ * Insert an employee row directly, so the face column holds exactly the
+ * given raw value.
+ */
+function insertEmployee(string $code, string $name, ?string $descriptor, array $extra = []): void
+{
+    DB::table('employees')->insert($extra + [
+        'employee_code' => $code,
+        'name' => $name,
+        'department' => 'Dept '.$code,
+        'designation' => 'Role '.$code,
+        'status' => 'Active',
+        'face_descriptor' => $descriptor,
+        'face_registered_at' => $descriptor ? '2026-10-07 10:44:39' : null,
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+}
+
+function runDummyData($test, string $email): PendingCommand
+{
+    return $test->artisan('app:dummy-data', ['--force' => true])
+        ->expectsQuestion('Admin email', $email)
+        ->expectsQuestion('Password', 'password');
+}
+
 test('an admin can reset the database and seed dummy data', function () {
     $admin = User::factory()->create(['is_admin' => true]);
 
-    $this->artisan('app:dummy-data', ['--force' => true])
-        ->expectsQuestion('Admin email', $admin->email)
-        ->expectsQuestion('Password', 'password')
+    runDummyData($this, $admin->email)
         ->expectsOutputToContain('solomone.tuilagivou@gfinternational.com.au')
         ->expectsOutputToContain('demo.user@gfinternational.com.au')
         ->doesntExpectOutputToContain(DUMMY_TEST_PASSWORD)
         ->assertSuccessful();
 
+    // Login accounts: 4 core admins + demo admin + demo user.
     expect(User::count())->toBe(6)
         ->and(User::where('is_admin', true)->count())->toBe(5)
         ->and(User::where('is_admin', false)->count())->toBe(1)
-        ->and(Employee::count())->toBe(3)
-        ->and(Attendance::distinct()->count('attendance_date'))->toBe(5)
-        ->and(Attendance::where('status', 'Late')->count())->toBe(1)
-        ->and(Attendance::count())->toBe(14);
+        ->and(User::orderBy('email')->pluck('email')->all())->toBe(collect(DummyDataSeeder::logins())->pluck('email')->sort()->values()->all());
 
     $user = User::where('email', 'adrian.anthony@gfinternational.com.au')->first();
     expect(Hash::check(DUMMY_TEST_PASSWORD, $user->password))->toBeTrue();
@@ -115,11 +155,141 @@ test('an admin can reset the database and seed dummy data', function () {
         ->and(Hash::check(DUMMY_TEST_PASSWORD, $demoUser->password))->toBeTrue();
 });
 
+test('the four kept employees keep identical face data and are recognised', function () {
+    $admin = User::factory()->create(['is_admin' => true]);
+    $faces = [
+        'S1' => fakeDescriptor(1),
+        'S2' => fakeDescriptor(2),
+        'S3' => fakeDescriptor(3),
+        'S4' => fakeDescriptor(4),
+        'X9' => fakeDescriptor(9),
+    ];
+
+    // Odd case/spacing, a middle name and the "Sahil" spelling all match;
+    // another Kumar does not.
+    insertEmployee('S1', '  SAHIL   kumar ', $faces['S1']);
+    insertEmployee('S2', 'Ritish Chand', $faces['S2']);
+    insertEmployee('S3', 'Adrian Middle Anthony', $faces['S3']);
+    insertEmployee('S4', 'solomone tuilagivou', $faces['S4']);
+    insertEmployee('X9', 'Krist Other Kumar', $faces['X9']);
+
+    $before = DB::table('employees')->whereIn('employee_code', ['S1', 'S2', 'S3', 'S4'])
+        ->orderBy('employee_code')->get(['employee_code', 'name', 'department', 'designation', 'face_descriptor', 'face_registered_at']);
+
+    runDummyData($this, $admin->email)
+        ->expectsOutputToContain('face data kept')
+        ->doesntExpectOutputToContain('not found')
+        ->doesntExpectOutputToContain('no face data registered')
+        ->doesntExpectOutputToContain(substr(json_decode($faces['S1']), 1, 40))
+        ->assertSuccessful();
+
+    $after = DB::table('employees')->whereIn('employee_code', ['S1', 'S2', 'S3', 'S4'])
+        ->orderBy('employee_code')->get(['employee_code', 'name', 'department', 'designation', 'face_descriptor', 'face_registered_at']);
+
+    expect($after->count())->toBe(4);
+
+    foreach ($before as $i => $row) {
+        expect($after[$i]->employee_code)->toBe($row->employee_code)
+            ->and($after[$i]->name)->toBe($row->name)
+            ->and($after[$i]->department)->toBe($row->department)
+            ->and($after[$i]->designation)->toBe($row->designation)
+            ->and(hash('sha256', $after[$i]->face_descriptor))->toBe(hash('sha256', $row->face_descriptor))
+            ->and(strtotime($after[$i]->face_registered_at))->toBe(strtotime($row->face_registered_at));
+    }
+
+    $site = Site::where('code', DummyDataSeeder::SITE['code'])->sole();
+
+    expect(Employee::where('employee_code', 'X9')->exists())->toBeFalse()
+        ->and(Employee::count())->toBe(6)
+        ->and(Employee::where('site_id', $site->id)->count())->toBe(6);
+
+    // The kiosk's matcher still identifies each of them from their face.
+    $matcher = app(FaceMatcher::class);
+    $known = $matcher->knownFaces();
+    expect($known)->toHaveCount(4);
+
+    foreach (['S1', 'S2', 'S3', 'S4'] as $code) {
+        $sample = json_decode(json_decode($faces[$code]), true);
+        expect($matcher->identify([$sample], $known)['employee']->employee_code)->toBe($code);
+    }
+});
+
+test('a missing person or one without a face is warned about but the reset still runs', function () {
+    $admin = User::factory()->create(['is_admin' => true]);
+
+    insertEmployee('S1', 'Shahil Kumar', fakeDescriptor(1));
+    insertEmployee('S2', 'Ritish Chand', null); // never registered a face
+    insertEmployee('S3', 'Adrian Anthony', fakeDescriptor(3));
+    // Solomone Tuilagivou is not in the database.
+
+    runDummyData($this, $admin->email)
+        ->expectsOutputToContain('Solomone Tuilagivou: not found')
+        ->expectsOutputToContain('Ritish Chand: no face data registered')
+        ->assertSuccessful();
+
+    $solomone = Employee::where('name', 'Solomone Tuilagivou')->sole();
+    $ritish = Employee::where('employee_code', 'S2')->sole();
+
+    expect($solomone->face_descriptor)->toBeNull()
+        ->and($solomone->employee_code)->toBe(DummyDataSeeder::KEPT_EMPLOYEES['solomone']['fallback_code'])
+        ->and($ritish->face_descriptor)->toBeNull()
+        ->and(Employee::count())->toBe(6)
+        ->and(Attendance::count())->toBe(29)
+        ->and(app(FaceMatcher::class)->knownFaces())->toHaveCount(2);
+});
+
+test('the reset still runs when no employees exist at all', function () {
+    $admin = User::factory()->create(['is_admin' => true]);
+
+    runDummyData($this, $admin->email)
+        ->expectsOutputToContain('Shahil Kumar: not found')
+        ->expectsOutputToContain('Ritish Chand: not found')
+        ->expectsOutputToContain('Adrian Anthony: not found')
+        ->expectsOutputToContain('Solomone Tuilagivou: not found')
+        ->assertSuccessful();
+
+    expect(Employee::count())->toBe(6)
+        ->and(User::count())->toBe(6);
+});
+
+test('six employees get five working days of varied attendance', function () {
+    $this->seed(DummyDataSeeder::class);
+
+    $days = array_map(fn ($d) => $d->toDateString(), DummyDataSeeder::workingDays());
+    $dates = Attendance::orderBy('attendance_date')->get()
+        ->map(fn ($a) => $a->attendance_date->toDateString())->unique()->values()->all();
+
+    expect(Employee::count())->toBe(6)
+        ->and(Employee::where('employee_code', 'like', 'DEMO-%')->count())->toBe(2)
+        ->and($dates)->toBe($days)
+        ->and(Attendance::count())->toBe(29) // 6 x 5, one absence
+        ->and(Attendance::where('status', 'Late')->count())->toBe(1)
+        ->and(Attendance::where('status', 'Present')->count())->toBe(28)
+        ->and(Attendance::where('check_out', '<', '15:00:00')->count())->toBe(1) // early leave
+        ->and(AttendanceOuting::count())->toBeGreaterThanOrEqual(1);
+
+    // Exactly one employee has a missing day (absent: no row).
+    $perEmployee = Attendance::selectRaw('employee_id, count(*) as days')->groupBy('employee_id')->pluck('days')->map(fn ($n) => (int) $n);
+    expect($perEmployee->count())->toBe(6)
+        ->and($perEmployee->filter(fn ($n) => $n === 4)->count())->toBe(1)
+        ->and($perEmployee->filter(fn ($n) => $n === 5)->count())->toBe(5);
+
+    // Every outing falls inside a worked day.
+    foreach (AttendanceOuting::with('attendance')->get() as $outing) {
+        expect($outing->employee_id)->toBe($outing->attendance->employee_id)
+            ->and($outing->return_time > $outing->out_time)->toBeTrue();
+    }
+});
+
 test('the dummy data seeder is idempotent', function () {
+    insertEmployee('S1', 'Shahil Kumar', fakeDescriptor(1));
+    $raw = DB::table('employees')->where('employee_code', 'S1')->value('face_descriptor');
+
     $this->seed(DummyDataSeeder::class);
     $this->seed(DummyDataSeeder::class);
 
     expect(User::count())->toBe(6)
-        ->and(Employee::count())->toBe(3)
-        ->and(Attendance::count())->toBe(14);
+        ->and(Employee::count())->toBe(6)
+        ->and(Attendance::count())->toBe(29)
+        ->and(hash('sha256', DB::table('employees')->where('employee_code', 'S1')->value('face_descriptor')))->toBe(hash('sha256', $raw));
 });

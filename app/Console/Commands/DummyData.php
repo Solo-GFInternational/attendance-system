@@ -9,12 +9,15 @@ use App\Models\Site;
 use App\Models\User;
 use Database\Seeders\DummyDataSeeder;
 use Illuminate\Console\Command;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
 
 /**
  * Wipes the current database (migrate:fresh) and fills it with dummy data.
+ * The four employees in DummyDataSeeder::KEPT_EMPLOYEES are read first and
+ * recreated with their face data, so the kiosk still recognises them.
  * Local/testing only: refuses to run in production, and asks for the
  * email and password of an existing admin before doing anything.
  */
@@ -23,7 +26,7 @@ class DummyData extends Command
     protected $signature = 'app:dummy-data
                             {--force : Skip the "are you sure" confirmation (the credential check still applies)}';
 
-    protected $description = 'Reset the database and fill it with dummy data (admins, a site, employees, attendance)';
+    protected $description = 'Reset the database and fill it with dummy data (admins, a site, employees, attendance), keeping the registered faces of four real employees';
 
     private const MAX_ATTEMPTS = 3;
 
@@ -59,6 +62,10 @@ class DummyData extends Command
             return self::SUCCESS;
         }
 
+        // Read the employees whose faces are kept before the wipe. In memory
+        // only: face data is never printed, logged or written to a file.
+        $kept = DummyDataSeeder::captureKeptEmployees();
+
         $this->info("Resetting database [{$database}]...");
         $this->call('migrate:fresh', ['--force' => true]);
 
@@ -66,8 +73,11 @@ class DummyData extends Command
         // sites are created by admins), so DummyDataSeeder also creates the
         // one site the dummy employees belong to. DatabaseSeeder is not run:
         // it only creates a "Test User" with the password "password".
+        // The seeder is run here rather than through db:seed so the kept
+        // employees can be handed to it.
         $this->info('Seeding dummy data...');
-        $this->call('db:seed', ['--class' => DummyDataSeeder::class, '--force' => true]);
+        $seeder = (new DummyDataSeeder)->setContainer($this->laravel)->setCommand($this)->keepEmployees($kept);
+        Model::unguarded(fn () => $seeder->__invoke());
 
         $this->newLine();
         $this->info("Done. Database [{$database}] now contains:");
@@ -84,6 +94,19 @@ class DummyData extends Command
             DummyDataSeeder::logins()
         ));
         $this->line('Password: the value of DUMMY_DATA_PASSWORD in .env.');
+
+        $results = $seeder->keptResults();
+        $this->table(['Kept employee (face recognition)', 'Result'], array_map(
+            fn (string $name, string $result) => [$name, $result],
+            array_keys($results),
+            $results
+        ));
+
+        foreach ($results as $name => $result) {
+            if ($result !== DummyDataSeeder::KEPT_OK) {
+                $this->warn("{$name}: {$result}. Created without face data; they must register their face again.");
+            }
+        }
 
         return self::SUCCESS;
     }
