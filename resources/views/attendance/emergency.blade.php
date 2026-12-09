@@ -7,7 +7,7 @@
     <meta name="theme-color" content="#0f1f3d">
     <meta name="description" content="Goodman Fielder Emergency Roll Call">
 
-    <link rel="manifest" href="/manifest.json">
+    <link rel="manifest" href="{{ asset('manifest.json') }}">
 
     <title>Emergency Roll Call | Goodman Fielder</title>
 

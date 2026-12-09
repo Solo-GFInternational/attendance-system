@@ -2470,7 +2470,7 @@ document.addEventListener(
                             {
 
                                 modelAssetPath:
-    '/models/face_landmarker.task',
+    @json(asset('models/face_landmarker.task')),
 
 delegate:
     'CPU'
@@ -4107,7 +4107,9 @@ document.addEventListener('DOMContentLoaded', function () {
     |--------------------------------------------------------------------------
     */
 
-    const MODEL_URL = '/models';
+    // asset() includes the app's sub-folder (e.g. /attendance-system on the dev
+    // server), so the models load wherever the app is installed.
+    const MODEL_URL = @json(asset('models'));
 
 
     /*
@@ -5451,6 +5453,7 @@ document.addEventListener('DOMContentLoaded', function () {
 });
 </script>
 
+<script>window.FACE_MODEL_URL = @json(asset('models'));</script>
 @vite('resources/js/attendance-face-recognition.js')
 </body>
 
