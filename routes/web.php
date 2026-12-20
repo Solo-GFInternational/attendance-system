@@ -15,6 +15,7 @@ use App\Models\Site;
 use Illuminate\Http\Request;
 use App\Http\Controllers\AITestController;
 use App\Http\Controllers\AttendanceAIController;
+use App\Http\Controllers\KioskOfflineController;
 
 /*
 |--------------------------------------------------------------------------
@@ -22,8 +23,8 @@ use App\Http\Controllers\AttendanceAIController;
 |--------------------------------------------------------------------------
 */
 
-Route::get('/', function () {
-    return view('attendance.home');
+Route::get('/', function (Request $request) {
+    return KioskOfflineController::markCacheable($request, response()->view('attendance.home'));
 })->name('home');
 
 /*
@@ -35,8 +36,8 @@ Route::get('/', function () {
 |
 */
 
-Route::get('/attendance', function () {
-    return view('attendance.home');
+Route::get('/attendance', function (Request $request) {
+    return KioskOfflineController::markCacheable($request, response()->view('attendance.home'));
 })->name('attendance.index');
 
 // Tablet pages: limited to the tablet's own site (see RequireKioskSite).
@@ -125,6 +126,27 @@ Route::post('/attendance/recognize', [
     'recognizeFace'
 ])->name('attendance.recognize');
 
+/*
+|--------------------------------------------------------------------------
+| OFFLINE KIOSK (approved tablets only, see KioskOfflineController)
+|--------------------------------------------------------------------------
+*/
+
+Route::get('/attendance/offline/faces', [
+    KioskOfflineController::class,
+    'faces'
+])->name('attendance.offline.faces');
+
+Route::get('/attendance/offline/token', [
+    KioskOfflineController::class,
+    'token'
+])->name('attendance.offline.token');
+
+Route::post('/attendance/offline/sync', [
+    KioskOfflineController::class,
+    'sync'
+])->middleware('throttle:30,1')->name('attendance.offline.sync');
+
 }); // kiosk.site
 
 
@@ -163,7 +185,7 @@ Route::get('/attendance/{code}', function (Request $request, string $code) {
 
     RestoreKioskSite::remember($request, $site);
 
-    $response = response()->view('attendance.home');
+    $response = KioskOfflineController::markCacheable($request, response()->view('attendance.home'));
 
     // Remove the old site's offline roll call from this device.
     return $changing ? $response->header('Clear-Site-Data', '"storage"') : $response;
@@ -256,6 +278,19 @@ Route::post('/admin-users/{user}/reset-password', [
     Route::middleware('admin')->group(function () {
         Route::get('/admin/theme', [ThemeController::class, 'edit'])->name('theme.edit');
         Route::put('/admin/theme', [ThemeController::class, 'update'])->name('theme.update');
+    });
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | OFFLINE KIOSK: approve this tablet, review offline entries (ADMIN ONLY)
+    |--------------------------------------------------------------------------
+    */
+
+    Route::middleware('admin')->group(function () {
+        Route::get('/admin/offline-kiosk', [KioskOfflineController::class, 'admin'])->name('offline-kiosk.admin');
+        Route::post('/admin/offline-kiosk/enable', [KioskOfflineController::class, 'enable'])->name('offline-kiosk.enable');
+        Route::post('/admin/offline-kiosk/disable', [KioskOfflineController::class, 'disable'])->name('offline-kiosk.disable');
     });
 
 

@@ -540,61 +540,188 @@ if (!startButton || !video) {
 
 
     // ========================================================
+    // OFFLINE: RECOGNISE ON THIS TABLET
+    // Only on tablets an admin approved for offline mode. The
+    // server checks every offline face again when it syncs.
+    // Same limits as FaceMatcher.php.
+    // ========================================================
+
+    const OFFLINE_MATCH = {
+        meanMax: 0.47,
+        sampleMax: 0.52,
+        minMargin: 0.06,
+    };
+
+    let offlineFaces = null; // [{ employee, descriptor }] for this site
+
+    async function loadOfflineFaces() {
+
+        try {
+
+            const response = await fetch('/attendance/offline/faces', {
+                headers: { 'Accept': 'application/json' },
+                credentials: 'same-origin',
+            });
+
+            if (response.status === 403) {
+                offlineFaces = null; // not approved: the service worker drops its copy
+                return false;
+            }
+
+            if (!response.ok) {
+                return offlineFaces !== null;
+            }
+
+            const data = await response.json();
+
+            offlineFaces = (data.employees || []).map(e => ({
+                employee: { id: e.id, name: e.name, employee_code: e.employee_code },
+                descriptor: Float32Array.from(e.descriptor),
+            }));
+
+            return true;
+
+        } catch (error) {
+
+            return offlineFaces !== null;
+        }
+    }
+
+    function faceDistance(a, b) {
+
+        let sum = 0;
+
+        for (let i = 0; i < 128; i++) {
+            const d = a[i] - b[i];
+            sum += d * d;
+        }
+
+        return Math.sqrt(sum);
+    }
+
+    function identifyOffline(descriptors) {
+
+        if (!offlineFaces || offlineFaces.length === 0 || descriptors.length === 0) {
+            return null;
+        }
+
+        const ranked = offlineFaces
+            .map(face => {
+                const distances = descriptors.map(sample => faceDistance(sample, face.descriptor));
+
+                return {
+                    face,
+                    distances,
+                    mean: distances.reduce((s, d) => s + d, 0) / distances.length,
+                };
+            })
+            .sort((a, b) => a.mean - b.mean);
+
+        const best = ranked[0];
+        const second = ranked[1];
+
+        if (best.mean > OFFLINE_MATCH.meanMax) return null;
+        if (Math.max(...best.distances) > OFFLINE_MATCH.sampleMax) return null;
+        if (second && second.mean - best.mean < OFFLINE_MATCH.minMargin) return null;
+
+        // Every sample on its own must point to the same person.
+        for (let s = 0; s < descriptors.length; s++) {
+            const closest = ranked.reduce((a, b) => (b.distances[s] < a.distances[s] ? b : a));
+
+            if (closest !== best) return null;
+        }
+
+        return best.face.employee;
+    }
+
+
+    // The face behind the last recognition: an offline action is saved
+    // with it, so the server can confirm who it was.
+    let lastRecognition = null; // { employeeId, descriptors, offline }
+
+    function recognisedOffline(descriptors) {
+
+        const employee = identifyOffline(descriptors);
+
+        if (!employee) {
+
+            if (statusElement) {
+                statusElement.textContent = offlineFaces
+                    ? 'No connection, and the face was not recognised. Please try again.'
+                    : 'No connection. Please try again in a moment.';
+            }
+
+            return false;
+        }
+
+        recognitionRunning = false;
+        recognitionInProgress = false;
+        clearRecognitionTimer();
+
+        lastRecognition = { employeeId: employee.id, descriptors, offline: true };
+
+        if (statusElement) {
+            statusElement.textContent = 'Recognised (offline).';
+        }
+
+        displayEmployee(employee);
+
+        return true;
+    }
+
+
+    // ========================================================
     // SEND FACE DESCRIPTORS TO LARAVEL
     // ========================================================
 
     async function sendDescriptors(descriptors) {
 
+        let response;
+
         try {
 
-            const csrfTokenElement =
-                document.querySelector(
-                    'meta[name="csrf-token"]'
-                );
+            response = await postDescriptors(descriptors);
+
+        } catch (networkError) {
+
+            // No connection to the server: recognise on this tablet instead.
+            console.warn('Face recognition: server unreachable, trying offline.', networkError);
+
+            return recognisedOffline(descriptors);
+        }
+
+        return handleRecognitionResponse(response, descriptors);
+    }
 
 
-            if (!csrfTokenElement) {
+    async function postDescriptors(descriptors) {
 
-                throw new Error(
-                    'CSRF token not found.'
-                );
+        const csrfTokenElement =
+            document.querySelector(
+                'meta[name="csrf-token"]'
+            );
+
+        return fetch('/attendance/recognize', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                'X-CSRF-TOKEN': csrfTokenElement ? csrfTokenElement.getAttribute('content') : '',
+            },
+            body: JSON.stringify({ face_descriptors: descriptors }),
+        });
+    }
+
+
+    async function handleRecognitionResponse(response, descriptors) {
+
+        try {
+
+            // The page came from the offline copy and its security token
+            // has expired, or the server is down: treat it as offline.
+            if (response.status === 419 || response.status >= 500) {
+                return recognisedOffline(descriptors);
             }
-
-
-            const csrfToken =
-                csrfTokenElement.getAttribute(
-                    'content'
-                );
-
-
-            const response =
-                await fetch(
-                    '/attendance/recognize',
-                    {
-
-                        method: 'POST',
-
-                        headers: {
-
-                            'Content-Type':
-                                'application/json',
-
-                            'Accept':
-                                'application/json',
-
-                            'X-CSRF-TOKEN':
-                                csrfToken
-                        },
-
-                        body:
-                            JSON.stringify({
-
-                                face_descriptors:
-                                    descriptors
-                            })
-                    }
-                );
-
 
             const data =
                 await response.json();
@@ -609,10 +736,6 @@ if (!startButton || !video) {
             }
 
 
-            // ------------------------------------------------
-            // EMPLOYEE MATCHED
-            // ------------------------------------------------
-
             if (data.matched) {
 
                 recognitionRunning = false;
@@ -620,6 +743,8 @@ if (!startButton || !video) {
                 recognitionInProgress = false;
 
                 clearRecognitionTimer();
+
+                lastRecognition = { employeeId: data.employee.id, descriptors, offline: false };
 
 
                 if (statusElement) {
@@ -638,10 +763,6 @@ if (!startButton || !video) {
             }
 
 
-            // ------------------------------------------------
-            // NO MATCH
-            // ------------------------------------------------
-
             if (statusElement) {
 
                 statusElement.textContent =
@@ -651,7 +772,6 @@ if (!startButton || !video) {
 
 
             return false;
-
 
         } catch (error) {
 
@@ -879,6 +999,30 @@ if (!startButton || !video) {
         loadModels: loadModels,
 
 
+        // Offline kiosk mode (see the kiosk page).
+        loadOfflineFaces: loadOfflineFaces,
+
+        hasOfflineFaces: function () {
+
+            return offlineFaces !== null;
+        },
+
+        // One recognition allows one action, like the server's rule.
+        takeLastRecognition: function (employeeId) {
+
+            const last = lastRecognition;
+
+            lastRecognition = null;
+
+            return last && String(last.employeeId) === String(employeeId) ? last : null;
+        },
+
+        peekLastRecognition: function () {
+
+            return lastRecognition;
+        },
+
+
         getVideo: function () {
 
             return video;
@@ -939,9 +1083,14 @@ if (!startButton || !video) {
     // person would wait for the models to load after tapping Start.
     // ========================================================
 
-    const preload = () => loadModels().catch(() => {
-        // Tapping Start tries again and shows the message.
-    });
+    const preload = () => {
+
+        loadModels().catch(() => {
+            // Tapping Start tries again and shows the message.
+        });
+
+        loadOfflineFaces();
+    };
 
     if (document.readyState === 'complete') {
         setTimeout(preload, 0);

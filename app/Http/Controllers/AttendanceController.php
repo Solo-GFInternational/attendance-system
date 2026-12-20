@@ -10,6 +10,8 @@ use App\Models\Site;
 use App\Exports\AttendanceHistoryExport;
 use Barryvdh\DomPDF\Facade\Pdf;
 use App\Services\FaceMatcher;
+use App\Services\AttendanceActions;
+use App\Exceptions\AttendanceActionException;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Maatwebsite\Excel\Facades\Excel;
@@ -22,7 +24,15 @@ class AttendanceController extends Controller
     |--------------------------------------------------------------------------
     */
 
-    public function index()
+    public function index(Request $request)
+    {
+        return KioskOfflineController::markCacheable(
+            $request,
+            response()->view('attendance.index', $this->kioskData())
+        );
+    }
+
+    private function kioskData(): array
     {
         $sites = Site::where('active', true)
             ->orderBy('name')
@@ -37,11 +47,11 @@ class AttendanceController extends Controller
             ->orderBy('name')
             ->get();
 
-        return view('attendance.index', compact(
+        return compact(
             'employees',
             'sites',
             'selectedSite'
-        ));
+        );
     }
 
 
@@ -525,7 +535,7 @@ class AttendanceController extends Controller
 |--------------------------------------------------------------------------
 */
 
-public function signIn(Request $request)
+public function signIn(Request $request, AttendanceActions $actions)
 {
     if (! $this->consumeFaceVerification($request, $request->input('employee_id'))) {
         return $this->faceNotVerifiedResponse();
@@ -536,94 +546,15 @@ public function signIn(Request $request)
             'required|exists:employees,id',
     ]);
 
-    $employee = Employee::where(
-        'id',
-        $request->employee_id
-    )
-        ->where(
-            'status',
-            'Active'
-        )
+    $employee = Employee::where('id', $request->employee_id)
+        ->where('status', 'Active')
         ->firstOrFail();
 
-    $today = Carbon::today();
-
-    $existingAttendance = Attendance::where(
-        'employee_id',
-        $employee->id
-    )
-        ->whereDate(
-            'attendance_date',
-            $today
-        )
-        ->first();
-
-    if ($existingAttendance) {
-
-        return redirect()
-            ->route('attendance.employee')
-            ->with(
-                'error',
-                $employee->name .
-                ' has already signed in today.'
-            );
-    }
-
-    /*
-    |--------------------------------------------------------------------------
-    | DETERMINE STATUS
-    |--------------------------------------------------------------------------
-    */
-
-    $checkInTime = now();
-
-    $officialStartTime = Carbon::createFromTime(
-        8,
-        5,
-        0
+    // No second camera/photo: face recognition has already identified them.
+    return $this->kioskAction(
+        fn () => $actions->signIn($employee, now()),
+        $employee->name . ' signed in successfully at ' . now()->format('h:i A') . '.'
     );
-
-    $status =
-        $checkInTime->lte($officialStartTime)
-            ? 'Present'
-            : 'Late';
-
-    /*
-    |--------------------------------------------------------------------------
-    | CREATE ATTENDANCE
-    |--------------------------------------------------------------------------
-    |
-    | No second camera/photo is required.
-    | Face recognition has already identified the employee.
-    |
-    */
-
-    Attendance::create([
-        'employee_id' =>
-            $employee->id,
-
-        'attendance_date' =>
-            $today,
-
-        'status' =>
-            $status,
-
-        'check_in' =>
-            $checkInTime->format('H:i:s'),
-
-        'sign_in_photo' =>
-            null,
-    ]);
-
-    return redirect()
-        ->route('attendance.employee')
-        ->with(
-            'success',
-            $employee->name .
-            ' signed in successfully at ' .
-            now()->format('h:i A') .
-            '.'
-        );
 }
 
 
@@ -633,7 +564,7 @@ public function signIn(Request $request)
     |--------------------------------------------------------------------------
     */
 
-    public function signOut(Request $request)
+    public function signOut(Request $request, AttendanceActions $actions)
     {
         if (! $this->consumeFaceVerification($request, $request->input('employee_id'))) {
             return $this->faceNotVerifiedResponse();
@@ -644,85 +575,14 @@ public function signIn(Request $request)
                 'required|exists:employees,id',
         ]);
 
-        $employee = Employee::where(
-            'id',
-            $request->employee_id
-        )
-            ->where(
-                'status',
-                'Active'
-            )
+        $employee = Employee::where('id', $request->employee_id)
+            ->where('status', 'Active')
             ->firstOrFail();
 
-        $attendance = Attendance::where(
-            'employee_id',
-            $employee->id
-        )
-            ->whereDate(
-                'attendance_date',
-                Carbon::today()
-            )
-            ->first();
-
-        if (!$attendance) {
-
-            return redirect()
-                ->route('attendance.employee')
-                ->with(
-                    'error',
-                    $employee->name .
-                    ' has not signed in today.'
-                );
-        }
-
-        if ($attendance->check_out) {
-
-            return redirect()
-                ->route('attendance.employee')
-                ->with(
-                    'error',
-                    $employee->name .
-                    ' has already signed out today.'
-                );
-        }
-
-        /*
-        | PREVENT SIGNING OUT WHILE STILL OUT
-        */
-
-        $activeOuting = AttendanceOuting::where(
-            'attendance_id',
-            $attendance->id
-        )
-            ->whereNull('return_time')
-            ->latest('id')
-            ->first();
-
-        if ($activeOuting) {
-
-            return redirect()
-                ->route('attendance.employee')
-                ->with(
-                    'error',
-                    $employee->name .
-                    ' is currently out. Please mark Returning first.'
-                );
-        }
-
-        $attendance->update([
-            'check_out' =>
-                now()->format('H:i:s'),
-        ]);
-
-        return redirect()
-            ->route('attendance.employee')
-            ->with(
-                'success',
-                $employee->name .
-                ' signed out successfully at ' .
-                now()->format('h:i A') .
-                '.'
-            );
+        return $this->kioskAction(
+            fn () => $actions->signOut($employee, now()),
+            $employee->name . ' signed out successfully at ' . now()->format('h:i A') . '.'
+        );
     }
 
 
@@ -732,18 +592,13 @@ public function signIn(Request $request)
     |--------------------------------------------------------------------------
     */
 
-    public function goingOut(Request $request)
+    public function goingOut(Request $request, AttendanceActions $actions)
     {
         if (! $this->consumeFaceVerification($request, $request->input('employee_id'))) {
             return $this->faceNotVerifiedResponse();
         }
 
-        /*
-        | Reason is compulsory.
-        | Destination is no longer required because
-        | the kiosk only asks for a reason.
-        */
-
+        // Reason is compulsory; the kiosk does not ask for a destination.
         $request->validate([
             'employee_id' =>
                 'required|exists:employees,id',
@@ -752,109 +607,14 @@ public function signIn(Request $request)
                 'required|string|max:255',
         ]);
 
-        $employee = Employee::where(
-            'id',
-            $request->employee_id
-        )
-            ->where(
-                'status',
-                'Active'
-            )
+        $employee = Employee::where('id', $request->employee_id)
+            ->where('status', 'Active')
             ->firstOrFail();
 
-        $today = Carbon::today();
-
-        $attendance = Attendance::where(
-            'employee_id',
-            $employee->id
-        )
-            ->whereDate(
-                'attendance_date',
-                $today
-            )
-            ->first();
-
-        /*
-        | MUST BE SIGNED IN
-        */
-
-        if (!$attendance) {
-
-            return redirect()
-                ->route('attendance.employee')
-                ->with(
-                    'error',
-                    $employee->name .
-                    ' has not signed in today.'
-                );
-        }
-
-        /*
-        | MUST NOT BE SIGNED OUT
-        */
-
-        if ($attendance->check_out) {
-
-            return redirect()
-                ->route('attendance.employee')
-                ->with(
-                    'error',
-                    $employee->name .
-                    ' has already signed out today.'
-                );
-        }
-
-        /*
-        | CHECK FOR EXISTING ACTIVE OUTING
-        */
-
-        $activeOuting = AttendanceOuting::where(
-            'attendance_id',
-            $attendance->id
-        )
-            ->whereNull('return_time')
-            ->latest('id')
-            ->first();
-
-        if ($activeOuting) {
-
-            return redirect()
-                ->route('attendance.employee')
-                ->with(
-                    'error',
-                    $employee->name .
-                    ' is already marked as out.'
-                );
-        }
-
-        /*
-        | CREATE OUTING
-        */
-
-        AttendanceOuting::create([
-
-            'attendance_id' =>
-                $attendance->id,
-
-            'employee_id' =>
-                $employee->id,
-
-            'out_time' =>
-                now()->format('H:i:s'),
-
-            'reason' =>
-                $request->reason,
-        ]);
-
-        return redirect()
-            ->route('attendance.employee')
-            ->with(
-                'success',
-                $employee->name .
-                ' has been marked as Going Out at ' .
-                now()->format('h:i A') .
-                '.'
-            );
+        return $this->kioskAction(
+            fn () => $actions->goingOut($employee, now(), $request->reason),
+            $employee->name . ' has been marked as Going Out at ' . now()->format('h:i A') . '.'
+        );
     }
 
 
@@ -864,7 +624,7 @@ public function signIn(Request $request)
     |--------------------------------------------------------------------------
     */
 
-    public function returning(Request $request)
+    public function returning(Request $request, AttendanceActions $actions)
     {
         if (! $this->consumeFaceVerification($request, $request->input('employee_id'))) {
             return $this->faceNotVerifiedResponse();
@@ -875,140 +635,41 @@ public function signIn(Request $request)
                 'required|exists:employees,id',
         ]);
 
-        $employee = Employee::where(
-            'id',
-            $request->employee_id
-        )
-            ->where(
-                'status',
-                'Active'
-            )
+        $employee = Employee::where('id', $request->employee_id)
+            ->where('status', 'Active')
             ->firstOrFail();
-
-        $today = Carbon::today();
-
-        $attendance = Attendance::where(
-            'employee_id',
-            $employee->id
-        )
-            ->whereDate(
-                'attendance_date',
-                $today
-            )
-            ->first();
-
-        /*
-        | NO ATTENDANCE
-        */
-
-        if (!$attendance) {
-
-            return redirect()
-                ->route('attendance.employee')
-                ->with(
-                    'error',
-                    $employee->name .
-                    ' has no attendance record today.'
-                );
-        }
-
-        /*
-        | CANNOT RETURN AFTER SIGNING OUT
-        */
-
-        if ($attendance->check_out) {
-
-            return redirect()
-                ->route('attendance.employee')
-                ->with(
-                    'error',
-                    $employee->name .
-                    ' has already signed out today.'
-                );
-        }
-
-        /*
-        | FIND CURRENT ACTIVE OUTING
-        */
-
-        $outing = AttendanceOuting::where(
-            'attendance_id',
-            $attendance->id
-        )
-            ->where(
-                'employee_id',
-                $employee->id
-            )
-            ->whereNull('return_time')
-            ->latest('id')
-            ->first();
-
-        /*
-        | NOT CURRENTLY OUT
-        */
-
-        if (!$outing) {
-
-            return redirect()
-                ->route('attendance.employee')
-                ->with(
-                    'error',
-                    $employee->name .
-                    ' is not currently marked as out.'
-                );
-        }
-
-        /*
-        | RETURN TIME
-        */
 
         $returnTime = now();
 
-        /*
-        | OUT TIME
-        |
-        | The database stores out_time as H:i:s,
-        | so attach today's date before calculating.
-        */
-
-        $outTime = Carbon::today()->setTimeFromTimeString(
-            $outing->out_time
-        );
-
-        /*
-        | CALCULATE DURATION
-        */
-
-        $duration = (int) round($outTime->diffInMinutes(
-            $returnTime
-        ));
-
-        /*
-        | UPDATE OUTING
-        */
-
-        $outing->update([
-
-            'return_time' =>
-                $returnTime->format('H:i:s'),
-
-            'duration_minutes' =>
-                $duration,
-        ]);
+        try {
+            $outing = $actions->returning($employee, $returnTime);
+        } catch (AttendanceActionException $e) {
+            return redirect()->route('attendance.employee')->with('error', $e->getMessage());
+        }
 
         return redirect()
             ->route('attendance.employee')
             ->with(
                 'success',
-                $employee->name .
-                ' has returned at ' .
-                $returnTime->format('h:i A') .
-                '. Time out: ' .
-                $duration .
-                ' minutes.'
+                $employee->name . ' has returned at ' . $returnTime->format('h:i A') .
+                '. Time out: ' . $outing->duration_minutes . ' minutes.'
             );
     }
 
+
+    /**
+     * Run a kiosk action; show its rule message as an error if not allowed.
+     */
+    private function kioskAction(callable $action, string $success)
+    {
+        try {
+            $action();
+        } catch (AttendanceActionException $e) {
+            return redirect()->route('attendance.employee')->with('error', $e->getMessage());
+        }
+
+        return redirect()->route('attendance.employee')->with('success', $success);
+    }
 
     /*
     |--------------------------------------------------------------------------
