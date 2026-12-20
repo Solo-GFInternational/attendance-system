@@ -1,24 +1,37 @@
-# CD: deploys main to the attendance server (IIS site, app pool "attendance")
-# through a self-hosted GitHub Actions runner installed ON that server.
+# CD: deploys main to an attendance server (IIS, app pool "attendance"):
+# production or the development server, chosen when it's run.
 #
 # Needs (see docs/DEPLOYMENT.md):
-#   - a runner labelled: self-hosted, windows, attendance-system
-#   - repo variable APP_PATH = the app folder on the server (a git clone of
-#     this repo), e.g. C:\inetpub\attendance-system
-#   - a "production" environment (optionally with a required reviewer)
+#   - on each server its own runner, registered separately (never copied
+#     with a cloned server), with its own label:
+#       production:  attendance-system-prod
+#       development: attendance-system-dev
+#   - a GitHub environment per target ("production", "development") holding:
+#       APP_PATH      the app folder on that server (a git clone of this repo)
+#       APP_COMPUTER  that server's computer name ($env:COMPUTERNAME)
+#     The first step stops the deploy unless the runner is on that computer.
 #   - the runner's Windows account must have a SQL login that can run
 #     migrations (the app pool's own login is read/write only)
 #
 # Manual only (Actions tab > deploy > Run workflow). The server pulls main
 # from GitHub itself; nothing is copied from a runner checkout.
+# runner-check.yml is a read-only check of either runner.
 #
 # Kiosks get a "be right back" page while the site is down (about a minute),
 # so run it outside sign-in / sign-out rush times.
 name: deploy
+run-name: deploy main to ${{ inputs.target }}
 
 on:
   workflow_dispatch:
     inputs:
+      target:
+        description: 'Which server to deploy to'
+        type: choice
+        options:
+          - production
+          - development
+        default: production
       force_composer:
         description: 'Run composer install even if composer.json/lock did not change'
         type: boolean
@@ -28,9 +41,9 @@ on:
         type: boolean
         default: false
 
-# Never run two deploys at once.
+# Never run two deploys to the same server at once.
 concurrency:
-  group: deploy-production
+  group: deploy-${{ inputs.target }}
   cancel-in-progress: false
 
 permissions:
@@ -39,8 +52,11 @@ permissions:
 
 jobs:
   deploy:
-    runs-on: [self-hosted, windows, attendance-system]
-    environment: production
+    runs-on:
+      - self-hosted
+      - windows
+      - ${{ inputs.target == 'development' && 'attendance-system-dev' || 'attendance-system-prod' }}
+    environment: ${{ inputs.target }}
     timeout-minutes: 30
     env:
       APP_POOL: 'attendance'
@@ -54,6 +70,16 @@ jobs:
         working-directory: ${{ vars.APP_PATH }}
 
     steps:
+      # Before anything else, and outside the app folder (which may not even
+      # exist on the wrong machine).
+      - name: Check this is the ${{ inputs.target }} server
+        working-directory: ${{ github.workspace }}
+        run: |
+          $expected = '${{ vars.APP_COMPUTER }}'
+          if (-not $expected) { throw "Set APP_COMPUTER in the '${{ inputs.target }}' environment's variables (Settings > Environments) to that server's computer name." }
+          if ($env:COMPUTERNAME -ne $expected) { throw "This runner is on '$env:COMPUTERNAME', not the ${{ inputs.target }} server '$expected'. Nothing was changed." }
+          "Deploying to ${{ inputs.target }} on $env:COMPUTERNAME"
+
       - name: Check app folder
         run: |
           $ErrorActionPreference = 'Stop'

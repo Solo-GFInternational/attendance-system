@@ -2131,7 +2131,7 @@ body.modal-open {
         */
 
         await faceapi.nets.tinyFaceDetector.loadFromUri(
-            '/models'
+            @json(asset('models'))
         );
 
 
@@ -2142,7 +2142,7 @@ body.modal-open {
         */
 
         await faceapi.nets.faceLandmark68Net.loadFromUri(
-            '/models'
+            @json(asset('models'))
         );
 
 
@@ -2153,7 +2153,7 @@ body.modal-open {
         */
 
         await faceapi.nets.faceRecognitionNet.loadFromUri(
-            '/models'
+            @json(asset('models'))
         );
 
 
