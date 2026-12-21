@@ -42,6 +42,8 @@ class FestiveTheme
      *               motion  fall | rise | twinkle | fireworks
      *               glyphs  characters or emoji to draw (fall / twinkle), or none for
      *                       coloured confetti pieces / glowing embers
+     *               images  optional (fall): pictures under public/ to draw instead,
+     *                       for things with no emoji (e.g. the tagimoucia)
      *               count   how many on the tablet welcome screen (fewer elsewhere)
      *   confetti  colours of the confetti burst when someone is recognised or signs in
      */
@@ -90,7 +92,10 @@ class FestiveTheme
             // Colours of the Fiji flag: light blue, white, red, navy.
             'bunting' => ['style' => 'flags', 'colors' => ['#68bfe5', '#ffffff', '#ce1126', '#002868']],
             'layers' => [
-                ['motion' => 'fall', 'glyphs' => ['🌺'], 'colors' => ['#ffffff'], 'count' => 10, 'size' => [18, 28], 'speed' => [10, 17]],
+                // Tagimoucia (the national flower) most, then frangipani, then a couple of hibiscus.
+                ['motion' => 'fall', 'glyphs' => [], 'images' => ['images/flowers/tagimoucia.svg'], 'colors' => ['#ffffff'], 'count' => 8, 'size' => [24, 34], 'speed' => [11, 18]],
+                ['motion' => 'fall', 'glyphs' => [], 'images' => ['images/flowers/frangipani.svg'], 'colors' => ['#ffffff'], 'count' => 5, 'size' => [20, 28], 'speed' => [10, 16]],
+                ['motion' => 'fall', 'glyphs' => ['🌺'], 'colors' => ['#ffffff'], 'count' => 2, 'size' => [18, 26], 'speed' => [10, 17]],
                 ['motion' => 'fall', 'glyphs' => [], 'colors' => ['#68bfe5', '#ffffff', '#ce1126', '#fde68a'], 'count' => 20, 'size' => [6, 10], 'speed' => [7, 13]],
             ],
             'confetti' => ['#68bfe5', '#ffffff', '#ce1126', '#002868', '#fde68a'],
@@ -102,6 +107,8 @@ class FestiveTheme
      * accent     accent colour on light pages / on dark pages
      * soft       tint of the accent for backgrounds, light / dark
      * pattern    decoration drawn over the band: SVG shapes on a 120 x 120 tile
+     * flag       optional flag on a pole on the tablet welcome screen: path of an SVG
+     *            under public/ (2:1, like the Fiji flag); it waves when moving effects are on
      */
     private const THEMES = [
         'professional' => [
@@ -168,11 +175,13 @@ class FestiveTheme
             'name' => 'Fiji Day',
             'emoji' => '🌺', // not the flag emoji: Windows shows flags as plain letters ("FJ")
             'greeting' => 'Happy Fiji Day from Goodman Fielder',
-            'description' => 'Pacific blues, flag-colour bunting and falling hibiscus for 10 October.',
+            'description' => 'Pacific blues, a waving Fiji flag, flag-colour bunting and falling tagimoucia, frangipani and hibiscus for 10 October.',
             'hero' => 'linear-gradient(135deg, #0b2a5b 0%, #0e5a8a 55%, #2f9fd6 100%)',
             'accent' => ['#0e7bb8', '#5cc3f0'],
             'soft' => ['#e6f4fb', 'rgba(92, 195, 240, .15)'],
             'pattern' => '<g fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity=".22"><path d="M0 30q15-10 30 0t30 0 30 0 30 0"/><path d="M0 90q15-10 30 0t30 0 30 0 30 0"/></g><g fill="#fff" opacity=".28"><path d="M60 52l1.6 3.6 3.9.4-2.9 2.6.8 3.8-3.4-2-3.4 2 .8-3.8-2.9-2.6 3.9-.4z"/><circle cx="20" cy="60" r="1.6"/><circle cx="100" cy="60" r="1.6"/></g>',
+            // Official flag artwork (public domain, Wikimedia Commons "Flag_of_Fiji.svg").
+            'flag' => 'images/flags/fiji.svg',
         ],
     ];
 
@@ -389,6 +398,15 @@ class FestiveTheme
     {
         $celebration = $theme['celebration'] ?? self::CELEBRATIONS[$key] ?? null;
 
+        // Picture paths become full URLs (the app may live in a subfolder).
+        if ($celebration) {
+            foreach ($celebration['layers'] as $i => $layer) {
+                if (! empty($layer['images'])) {
+                    $celebration['layers'][$i]['images'] = array_map(fn ($path) => asset($path), $layer['images']);
+                }
+            }
+        }
+
         return $theme + [
             'key' => $key,
             'isFestive' => $key !== self::DEFAULT,
@@ -397,6 +415,10 @@ class FestiveTheme
                 ? self::svgUrl(120, 120, $theme['pattern'])
                 : null,
             'celebration' => $celebration,
+            // CSS background-image value for the flag, or null.
+            'flagUrl' => ! empty($theme['flag'])
+                ? 'url("' . asset($theme['flag']) . '")'
+                : null,
             // CSS background-image value for the bunting tile (120 x 34), or null.
             'buntingUrl' => $celebration
                 ? self::svgUrl(120, 34, self::buntingSvg($celebration['bunting']))

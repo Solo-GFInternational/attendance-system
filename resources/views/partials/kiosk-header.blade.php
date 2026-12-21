@@ -49,6 +49,16 @@
         @if ($variant === 'welcome')
 
             @php $festive = \App\Support\FestiveTheme::current(); @endphp
+            @if (! empty($festive['flagUrl']))
+                {{-- Flag on a pole beside the greeting (styles in partials/festive-theme).
+                     Cut into thin strips that rise and fall one after another, so it waves. --}}
+                <div class="festive-flag{{ \App\Support\FestiveTheme::effectsEnabled() ? ' is-waving' : '' }}" aria-hidden="true">
+                    <div class="festive-flag-cloth">
+                        @for ($i = 0; $i < 42; $i++)<span style="--i: {{ $i }}"></span>@endfor
+                    </div>
+                </div>
+            @endif
+
             @if ($festive['isFestive'])
                 <div class="k-chip k-festive">@if ($festive['emoji'])<span aria-hidden="true">{{ $festive['emoji'] }}</span> @endif{{ $festive['greeting'] }}</div>
             @endif

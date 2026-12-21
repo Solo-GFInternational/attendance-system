@@ -21,6 +21,7 @@
         --festive-hero: {!! $festive['hero'] !!};
         --festive-pattern: {!! $festive['patternUrl'] ?? 'none' !!};
         --festive-bunting: {!! $festive['buntingUrl'] ?? 'none' !!};
+        --festive-flag: {!! $festive['flagUrl'] ?? 'none' !!};
         --festive-accent: {{ $festive['accent'][0] }};
         --festive-soft: {{ $festive['soft'][0] }};
     }
@@ -70,6 +71,91 @@
         display: inline-block;
         font-size: 20px;
         animation: fx-wiggle 2.4s ease-in-out infinite;
+    }
+
+    /* ---------- Flag on a pole on the tablet welcome screen (e.g. Fiji Day) ---------- */
+    /* 42 strips of 4px make a 168 x 84 flag. The pole end stays still; strips
+       further out move more, each a moment after the one before, so it ripples. */
+
+    .k-hero-body {
+        position: relative;
+    }
+
+    .festive-flag {
+        position: absolute;
+        top: -14px;
+        right: 8px;
+        width: 176px;
+        height: 170px;
+        pointer-events: none;
+    }
+
+    /* Pole */
+    .festive-flag::before {
+        content: "";
+        position: absolute;
+        left: 0;
+        top: 4px;
+        bottom: 0;
+        width: 5px;
+        border-radius: 3px;
+        background: linear-gradient(90deg, #94a3b8, #f8fafc 45%, #cbd5e1);
+        box-shadow: 0 2px 6px rgba(0, 0, 0, .35);
+    }
+
+    /* Gold ball on top */
+    .festive-flag::after {
+        content: "";
+        position: absolute;
+        left: -3px;
+        top: -5px;
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+        background: radial-gradient(circle at 35% 35%, #fff7d6, #f2c94c 45%, #a16207);
+    }
+
+    .festive-flag-cloth {
+        position: absolute;
+        left: 5px;
+        top: 8px;
+        display: flex;
+        width: 168px;
+        height: 84px;
+        filter: drop-shadow(0 4px 8px rgba(0, 0, 0, .3));
+    }
+
+    .festive-flag-cloth span {
+        flex: 0 0 4px;
+        height: 100%;
+        background-image: var(--festive-flag);
+        background-size: 168px 84px;
+        background-position: calc(var(--i) * -4px) 0;
+    }
+
+    .festive-flag.is-waving .festive-flag-cloth span {
+        --amp: calc(var(--i) * .15px);
+        animation: fx-flag-wave 1.8s ease-in-out calc(var(--i) * -.045s) infinite;
+    }
+
+    @keyframes fx-flag-wave {
+        0%, 100% { transform: translateY(calc(var(--amp) * -1)); filter: brightness(1.06); }
+        50%      { transform: translateY(var(--amp)); filter: brightness(.9); }
+    }
+
+    /* Narrow screens: the greeting needs the width. */
+    @media (max-width: 960px) {
+        .festive-flag {
+            transform: scale(.72);
+            transform-origin: top right;
+            right: 0;
+        }
+    }
+
+    @media (max-width: 760px) {
+        .festive-flag {
+            display: none;
+        }
     }
 
     /* Admin pages */
@@ -147,6 +233,14 @@
         height: calc(var(--s) * .5);
         border-radius: 1px;
         background: var(--c);
+    }
+
+    /* Pictures with no emoji (e.g. tagimoucia, frangipani) */
+    .festive-fx .fx-img {
+        width: var(--s);
+        height: var(--s);
+        background: var(--img) center / contain no-repeat;
+        filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .25));
     }
 
     /* Glowing sparks floating up */
@@ -270,7 +364,8 @@
 
         [data-festive] .k-chip.k-festive,
         [data-festive] .k-chip.k-festive > span,
-        [data-festive] .gf-festive-banner > span[aria-hidden] {
+        [data-festive] .gf-festive-banner > span[aria-hidden],
+        .festive-flag.is-waving .festive-flag-cloth span {
             animation: none;
         }
     }
@@ -332,6 +427,7 @@
                     var duration = rand(group.speed[0], group.speed[1]);
                     var size = rand(group.size[0], group.size[1]);
                     var glyph = group.glyphs.length ? pick(group.glyphs) : '';
+                    var image = group.images && group.images.length ? pick(group.images) : '';
                     var vars = {
                         x: rand(0, 100) + '%',
                         s: size + 'px',
@@ -343,8 +439,13 @@
 
                     if (group.motion === 'fall') {
                         vars.sway = rand(-34, 34) + 'px';
-                        vars.r = (glyph ? rand(-90, 90) : rand(-540, 540)) + 'deg';
-                        layer.appendChild(make('fx fx-fall' + (glyph ? '' : ' fx-piece'), vars, glyph));
+                        vars.r = (glyph || image ? rand(-90, 90) : rand(-540, 540)) + 'deg';
+                        if (image) {
+                            vars.img = 'url("' + image + '")';
+                            layer.appendChild(make('fx fx-fall fx-img', vars));
+                        } else {
+                            layer.appendChild(make('fx fx-fall' + (glyph ? '' : ' fx-piece'), vars, glyph));
+                        }
                     } else if (group.motion === 'rise') {
                         vars.sway = rand(-28, 28) + 'px';
                         layer.appendChild(make('fx fx-rise', vars));

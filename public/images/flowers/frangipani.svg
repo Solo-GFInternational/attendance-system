@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="64" viewBox="0 0 64 64">
+  <!-- Frangipani (white with a yellow centre), as worn in Fijian garlands. Falls on the Fiji Day theme. -->
+  <defs>
+    <linearGradient id="fill" gradientUnits="userSpaceOnUse" x1="32" y1="32" x2="32" y2="5">
+      <stop offset="0" stop-color="#facc15"/>
+      <stop offset=".38" stop-color="#fef3c7"/>
+      <stop offset=".6" stop-color="#ffffff"/>
+    </linearGradient>
+    <path id="petal" d="M32 32C21 26 20 9 31 5c9-2 13 9 9 17c-2 4-5 7-8 10z" fill="url(#fill)" stroke="#d6d3d1" stroke-width=".8"/>
+  </defs>
+  <use xlink:href="#petal" href="#petal"/>
+  <use xlink:href="#petal" href="#petal" transform="rotate(72 32 32)"/>
+  <use xlink:href="#petal" href="#petal" transform="rotate(144 32 32)"/>
+  <use xlink:href="#petal" href="#petal" transform="rotate(216 32 32)"/>
+  <use xlink:href="#petal" href="#petal" transform="rotate(288 32 32)"/>
+  <circle cx="32" cy="32" r="3.2" fill="#f59e0b"/>
+</svg>
