@@ -12,6 +12,7 @@ use Barryvdh\DomPDF\Facade\Pdf;
 use App\Services\FaceMatcher;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Maatwebsite\Excel\Facades\Excel;
 
 class AttendanceController extends Controller
@@ -1746,6 +1747,20 @@ public function signIn(Request $request)
 
         $match = $matcher->identify($samples, $known);
 
+        // One line per attempt (ids and distances only), so a kiosk that
+        // keeps saying "not recognised" can be looked into.
+        Log::info('Face recognition', [
+            'site_id' => $request->session()->get('attendance_site_id'),
+            'samples' => count($samples),
+            'matched_employee_id' => $match ? $match['employee']->id : null,
+            'closest' => $matcher->closest($samples, $known),
+            'limits' => [
+                'mean' => FaceMatcher::MATCH_MEAN_MAX,
+                'worst' => FaceMatcher::MATCH_SAMPLE_MAX,
+                'margin' => FaceMatcher::MATCH_MIN_MARGIN,
+            ],
+        ]);
+
         if (! $match) {
 
             $this->clearFaceVerification($request);
@@ -1771,6 +1786,9 @@ public function signIn(Request $request)
         }
 
         $this->markFaceVerified($request, $match['employee']->id);
+
+        // Very sure? Keep this view of their face for next time.
+        $matcher->learn($samples, $match, $known);
 
         return response()->json([
             'matched' => true,
@@ -1848,6 +1866,7 @@ public function signIn(Request $request)
         }
 
         $employee->face_descriptor = json_encode($descriptor);
+        if (FaceMatcher::canLearn()) { $employee->face_samples = null; }
         $employee->face_registered_at = now();
         $employee->save();
 

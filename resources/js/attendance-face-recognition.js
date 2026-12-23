@@ -26,6 +26,10 @@ let recognitionTimer = null;
 const REQUIRED_SAMPLES = 3;
 let samples = [];
 
+// Where the face was in the last frame: a face that moves between frames
+// is blurred, so those frames are not used (see public/js/face-quality.js).
+let previousBox = null;
+
 const startButton =
     document.getElementById('startRecognitionButton');
 
@@ -337,7 +341,6 @@ if (!startButton || !video) {
                 const box =
                     detection.detection.box;
 
-
                 const faceWidthRatio =
                     box.width /
                     video.videoWidth;
@@ -361,20 +364,48 @@ if (!startButton || !video) {
 
 
                 // ------------------------------------------------
-                // CHECK FACE POSITION
-                // Large enough, centred, and facing the camera
-                // (side-on faces give unreliable descriptors).
+                // CHECK THE FRAME
+                // Large enough, centred, facing the camera, still
+                // and well lit: a poor frame gives an unreliable
+                // face, which is how the wrong person gets picked.
                 // ------------------------------------------------
 
-                const positionOk =
-                    faceWidthRatio >= 0.18 &&
-                    centerDifference <= 0.20;
+                let frameOk;
+                let problem = '';
 
-                const facingCamera =
-                    positionOk &&
-                    isFacingCamera(detection.landmarks);
+                // The face jumped a long way since the last frame: maybe
+                // someone else stepped in, so start the sample set again.
+                if (previousBox) {
+                    const jump = Math.hypot(
+                        (box.x + box.width / 2) - (previousBox.x + previousBox.width / 2),
+                        (box.y + box.height / 2) - (previousBox.y + previousBox.height / 2)
+                    ) / box.width;
 
-                if (positionOk && facingCamera) {
+                    if (jump > 0.5) {
+                        samples = [];
+                    }
+                }
+
+                if (window.faceQuality) {
+
+                    const quality = window.faceQuality.check(detection, video, previousBox);
+
+                    frameOk = quality.ok;
+                    problem = quality.message;
+
+                } else {
+
+                    frameOk =
+                        faceWidthRatio >= 0.18 &&
+                        centerDifference <= 0.20 &&
+                        isFacingCamera(detection.landmarks);
+
+                    problem = 'Please look straight at the camera.';
+                }
+
+                previousBox = box;
+
+                if (frameOk) {
 
                     samples.push(
                         Array.from(detection.descriptor)
@@ -409,7 +440,6 @@ if (!startButton || !video) {
 
                     samples = [];
 
-
                     const matched =
                         await sendDescriptors(
                             toSend
@@ -431,16 +461,29 @@ if (!startButton || !video) {
                 }
 
 
-                if (statusElement && positionOk && !facingCamera) {
+                if (statusElement && problem) {
 
-                    statusElement.textContent =
-                        'Please look straight at the camera.';
+                    statusElement.textContent = problem;
                 }
+
+                // Same face, just not a good frame (e.g. a blink of
+                // movement): skip it but keep the good frames so far.
+                // The server still checks every frame points to the
+                // same person.
+                recognitionInProgress = false;
+
+                scheduleNextRecognition(80);
+
+                return;
+
+            } else {
+
+                previousBox = null;
             }
 
 
-            // No usable face in this frame: start the sample set again
-            // so frames from different people are never mixed.
+            // No face in this frame: start the sample set again so
+            // frames from different people are never mixed.
             samples = [];
 
             recognitionInProgress = false;
@@ -811,6 +854,8 @@ if (!startButton || !video) {
     function stopCamera() {
 
         samples = [];
+
+        previousBox = null;
 
         recognitionRunning = false;
 

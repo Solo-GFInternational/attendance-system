@@ -20,6 +20,7 @@
     {{-- One shared copy of face-api for recognition and registration.
          Deferred so the page shows straight away; models are preloaded after. --}}
     <script defer src="{{ asset('js/face-api/face-api.js') }}"></script>
+    <script defer src="{{ asset('js/face-quality.js') }}"></script>
 
     @include('partials.kiosk-theme')
 
@@ -4100,6 +4101,17 @@ document.addEventListener('DOMContentLoaded', function () {
 
     let latestFaceDetection = null;
 
+    // Live preview: where the face was last check (for the "hold still"
+    // check), how many checks in a row it has been ready, and whether it may
+    // still capture by itself (only until the first failed attempt, so a
+    // refused registration is not retried over and over).
+    let registrationPreviewBox = null;
+    let registrationReadyStreak = 0;
+    let registrationAutoCapture = true;
+
+    // About one second of a good face (checks run every 300 ms).
+    const REGISTRATION_AUTO_CAPTURE_STREAK = 3;
+
 
     /*
     |--------------------------------------------------------------------------
@@ -4372,6 +4384,10 @@ document.addEventListener('DOMContentLoaded', function () {
         faceRegistrationEmployeeName.textContent =
             currentEmployeeName;
 
+        registrationPreviewBox = null;
+        registrationReadyStreak = 0;
+        registrationAutoCapture = true;
+
 
         faceRegistrationStatus.textContent =
             '🟡 Starting camera...';
@@ -4529,6 +4545,9 @@ document.addEventListener('DOMContentLoaded', function () {
                     latestFaceDetection =
                         null;
 
+                    registrationPreviewBox = null;
+                    registrationReadyStreak = 0;
+
                     captureFaceRegistrationButton.disabled =
                         true;
 
@@ -4619,29 +4638,46 @@ document.addEventListener('DOMContentLoaded', function () {
                     |
                     */
 
-                    const faceIsLargeEnough =
-                        faceWidthRatio >= 0.18 &&
-                        faceHeightRatio >= 0.18;
+                    // Same checks the capture itself uses (public/js/face-quality.js),
+                    // so "ready" here really means the capture will accept the face.
+                    let ready;
+                    let hint;
 
+                    if (window.faceQuality) {
 
-                    const faceIsCentred =
-                        centerDifferenceX <= 0.20 &&
-                        centerDifferenceY <= 0.20;
+                        const quality = window.faceQuality.check(detection, faceRegistrationVideo, registrationPreviewBox);
+
+                        ready = quality.ok;
+                        hint = quality.message;
+
+                    } else {
+
+                        const faceIsLargeEnough = faceWidthRatio >= 0.18 && faceHeightRatio >= 0.18;
+
+                        ready = faceIsLargeEnough && centerDifferenceX <= 0.20 && centerDifferenceY <= 0.20;
+                        hint = faceIsLargeEnough
+                            ? 'Move your face to the centre of the camera.'
+                            : 'Move closer to the camera.';
+                    }
+
+                    registrationPreviewBox = box;
 
 
                     /*
                     |--------------------------------------------------------------------------
                     | FACE READY
                     |--------------------------------------------------------------------------
+                    | After about a second of a good face it captures by itself,
+                    | so nobody has to reach for the button (and move) at the
+                    | moment it matters. The button still works too.
                     */
 
-                    if (
-                        faceIsLargeEnough &&
-                        faceIsCentred
-                    ) {
+                    if (ready) {
 
                         latestFaceDetection =
                             detection;
+
+                        registrationReadyStreak++;
 
 
                         captureFaceRegistrationButton.disabled =
@@ -4653,7 +4689,18 @@ document.addEventListener('DOMContentLoaded', function () {
 
 
                         faceRegistrationInstruction.textContent =
-                            'Keep still, look directly at the camera, then click Capture & Register.';
+                            registrationAutoCapture
+                                ? 'Keep still and keep looking at the camera…'
+                                : 'Keep still, look directly at the camera, then tap Capture & Register.';
+
+
+                        if (registrationAutoCapture &&
+                            registrationReadyStreak >= REGISTRATION_AUTO_CAPTURE_STREAK) {
+
+                            captureAndRegisterFace();
+
+                            return;
+                        }
 
 
                     } else {
@@ -4661,28 +4708,18 @@ document.addEventListener('DOMContentLoaded', function () {
                         latestFaceDetection =
                             null;
 
+                        registrationReadyStreak = 0;
+
 
                         captureFaceRegistrationButton.disabled =
                             true;
 
 
-                        if (!faceIsLargeEnough) {
+                        faceRegistrationStatus.textContent =
+                            '🟡 ' + hint;
 
-                            faceRegistrationStatus.textContent =
-                                '🟡 Move closer to the camera.';
-
-                            faceRegistrationInstruction.textContent =
-                                'Make sure your face is clearly visible and large enough.';
-
-                        } else {
-
-                            faceRegistrationStatus.textContent =
-                                '🟡 Centre your face.';
-
-                            faceRegistrationInstruction.textContent =
-                                'Move your face to the centre of the camera.';
-
-                        }
+                        faceRegistrationInstruction.textContent =
+                            'Look straight at the camera with your face in the middle.';
 
                     }
 
@@ -4989,6 +5026,24 @@ document.addEventListener('DOMContentLoaded', function () {
                 'Unable to register the face. Please try again.'
             );
 
+
+            /*
+            | Keep the camera preview going so the hints update again, but
+            | from now on wait for a tap: a refused registration (e.g. a
+            | face already registered to someone else) must not repeat by itself.
+            */
+
+            registrationAutoCapture = false;
+            registrationReadyStreak = 0;
+            registrationPreviewBox = null;
+
+            if (registrationStream && faceRegistrationOverlay.style.display !== 'none') {
+
+                registrationRunning = true;
+
+                setTimeout(registrationDetectionLoop, 600);
+            }
+
         }
 
     }
@@ -5291,6 +5346,8 @@ document.addEventListener('DOMContentLoaded', function () {
 
         const samples = [];
         const deadline = Date.now() + 8000;
+        let previousBox = null;
+        let lastProblem = '';
 
         while (samples.length < count && Date.now() < deadline) {
 
@@ -5305,22 +5362,50 @@ document.addEventListener('DOMContentLoaded', function () {
 
             if (detection) {
 
-                const box = detection.detection.box;
-                const w = faceRegistrationVideo.videoWidth;
-                const h = faceRegistrationVideo.videoHeight;
+                // Same checks as the sign-in camera (public/js/face-quality.js),
+                // so the face is registered from the same kind of frames it is
+                // later recognised from.
+                let good;
 
-                const largeEnough = box.width / w >= 0.18 && box.height / h >= 0.18;
-                const centred =
-                    Math.abs(box.x + box.width / 2 - w / 2) / w <= 0.20 &&
-                    Math.abs(box.y + box.height / 2 - h / 2) / h <= 0.20;
+                if (window.faceQuality) {
 
-                if (largeEnough && centred && isFacingCamera(detection.landmarks)) {
+                    const quality = window.faceQuality.check(detection, faceRegistrationVideo, previousBox);
+
+                    good = quality.ok;
+
+                    if (!good) {
+                        lastProblem = quality.message;
+                        faceRegistrationInstruction.textContent = quality.message;
+                    }
+
+                } else {
+
+                    const box = detection.detection.box;
+                    const w = faceRegistrationVideo.videoWidth;
+                    const h = faceRegistrationVideo.videoHeight;
+
+                    good = box.width / w >= 0.18 && box.height / h >= 0.18 &&
+                        Math.abs(box.x + box.width / 2 - w / 2) / w <= 0.20 &&
+                        Math.abs(box.y + box.height / 2 - h / 2) / h <= 0.20 &&
+                        isFacingCamera(detection.landmarks);
+                }
+
+                previousBox = detection.detection.box;
+
+                if (good) {
 
                     samples.push(Array.from(detection.descriptor));
 
                     faceRegistrationStatus.textContent =
                         '🟡 Capturing… ' + samples.length + ' of ' + count;
+
+                    faceRegistrationInstruction.textContent =
+                        'Keep looking straight at the camera.';
                 }
+
+            } else {
+
+                previousBox = null;
             }
 
             await new Promise(resolve => setTimeout(resolve, 150));
@@ -5329,7 +5414,8 @@ document.addEventListener('DOMContentLoaded', function () {
         if (samples.length < 3) {
 
             throw new Error(
-                'Could not get a clear view of your face. Look straight at the camera, hold still and try again.'
+                'Could not get a clear view of your face. ' +
+                (lastProblem || 'Look straight at the camera, hold still and try again.')
             );
         }
 

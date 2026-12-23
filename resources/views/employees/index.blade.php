@@ -20,6 +20,7 @@
 
 <!-- Local Face API -->
 <script src="{{ asset('js/face-api/face-api.js') }}"></script>
+<script src="{{ asset('js/face-quality.js') }}"></script>
 
 <style>
 
@@ -1865,6 +1866,10 @@ body.modal-open {
 
     let faceRegistrationDetectionBusy = false;
 
+    // True while "Capture & Register" is taking its frames: the live
+    // preview check pauses so the two do not fight over the camera.
+    let faceRegistrationCapturing = false;
+
 
     /*
     |--------------------------------------------------------------------------
@@ -2232,15 +2237,17 @@ body.modal-open {
     faceRegistrationStream =
         await navigator.mediaDevices.getUserMedia({
 
+            // Same size as the kiosk camera, so the registered face is taken
+            // from the same kind of image it is later recognised from.
             video: {
                 facingMode: 'user',
 
                 width: {
-                    ideal: 640
+                    ideal: 1280
                 },
 
                 height: {
-                    ideal: 480
+                    ideal: 720
                 }
             },
 
@@ -2377,7 +2384,7 @@ body.modal-open {
         |----------------------------------------------------------------------
         */
 
-        if (faceRegistrationDetectionBusy) {
+        if (faceRegistrationDetectionBusy || faceRegistrationCapturing) {
 
             setTimeout(
                 detectFaceForRegistration,
@@ -2548,17 +2555,20 @@ body.modal-open {
                 |------------------------------------------------------------------
                 */
 
-                if (
-                    faceWidthRatio < 0.15 ||
-                    faceHeightRatio < 0.15
-                ) {
+                // Same checks as the kiosk camera (public/js/face-quality.js):
+                // close enough, centred, facing the camera, well lit.
+                const quality = window.faceQuality
+                    ? window.faceQuality.check(detection, video, null)
+                    : { ok: faceWidthRatio >= 0.15 && faceHeightRatio >= 0.15, message: 'Please move closer.' };
+
+                if (!quality.ok) {
 
                     status.className =
                         'alert alert-warning text-center face-status';
 
 
                     status.textContent =
-                        'Face detected, but you are too far away. Please move closer.';
+                        'Face detected. ' + quality.message;
 
 
                     captureButton.disabled = true;
@@ -2680,56 +2690,32 @@ body.modal-open {
         'Saving face registration...';
 
 
-    /*
-    |----------------------------------------------------------------------
-    | GET DESCRIPTOR
-    |----------------------------------------------------------------------
-    */
-
-    const descriptor =
-        Array.from(
-            faceRegistrationDetection.descriptor
-        );
-
-
-    /*
-    |----------------------------------------------------------------------
-    | CHECK DESCRIPTOR
-    |----------------------------------------------------------------------
-    */
-
-    if (descriptor.length !== 128) {
-
-        status.className =
-            'alert alert-danger text-center face-status';
-
-
-        status.textContent =
-            'Invalid face descriptor. Please try again.';
-
-
-        button.disabled = false;
-
-        button.innerHTML =
-            '📸 Capture & Register Face';
-
-        return;
-
-    }
-
-
-   
-
-
-
-
-        /*
-        |----------------------------------------------------------------------
-        | SEND TO LARAVEL
-        |----------------------------------------------------------------------
-        */
-
         try {
+
+            /*
+            |------------------------------------------------------------------
+            | CAPTURE SEVERAL GOOD FRAMES
+            |------------------------------------------------------------------
+            | One frame can be blurred or at an angle. Several are averaged on
+            | the server into a more reliable face, like the kiosk's own
+            | "Register My Face".
+            */
+
+            status.textContent =
+                'Hold still… capturing the face.';
+
+            const descriptors =
+                await collectEmployeeFaceSamples(5, status);
+
+
+            /*
+            |------------------------------------------------------------------
+            | SEND TO LARAVEL
+            |------------------------------------------------------------------
+            */
+
+            status.textContent =
+                'Saving face registration...';
 
             const response =
                 await fetch(
@@ -2759,10 +2745,10 @@ body.modal-open {
 
                         body: JSON.stringify({
 
-    face_descriptor:
-        JSON.stringify(descriptor)
+                            face_descriptors:
+                                descriptors
 
-})
+                        })
 
                     }
                 );
@@ -2879,6 +2865,88 @@ body.modal-open {
 
         }
 
+    }
+
+
+    /*
+    |--------------------------------------------------------------------------
+    | COLLECT REGISTRATION FRAMES
+    |--------------------------------------------------------------------------
+    | Up to `count` frames with exactly one face that passes the same quality
+    | checks as the kiosk camera. Needs at least 3; gives up after 10 seconds.
+    */
+
+    async function collectEmployeeFaceSamples(count, status) {
+
+        const video = document.getElementById('faceRegistrationVideo');
+        const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+        const samples = [];
+        const deadline = Date.now() + 10000;
+        let previousBox = null;
+        let lastProblem = '';
+
+        faceRegistrationCapturing = true;
+
+        try {
+
+            // Let a live preview check that is already running finish first.
+            while (faceRegistrationDetectionBusy) {
+                await pause(50);
+            }
+
+            while (samples.length < count && Date.now() < deadline && faceRegistrationRunning) {
+
+                const detections =
+                    await faceapi
+                        .detectAllFaces(
+                            video,
+                            new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.5 })
+                        )
+                        .withFaceLandmarks()
+                        .withFaceDescriptors();
+
+                if (detections.length === 1) {
+
+                    const quality = window.faceQuality
+                        ? window.faceQuality.check(detections[0], video, previousBox)
+                        : { ok: true, message: '' };
+
+                    previousBox = detections[0].detection.box;
+
+                    if (quality.ok) {
+                        samples.push(Array.from(detections[0].descriptor));
+                        status.textContent = 'Hold still… capturing ' + samples.length + ' of ' + count;
+                    } else {
+                        lastProblem = quality.message;
+                        status.textContent = quality.message;
+                    }
+
+                } else {
+
+                    previousBox = null;
+                    lastProblem = detections.length
+                        ? 'Only one person in the camera, please.'
+                        : 'No face found. Look straight at the camera.';
+                    status.textContent = lastProblem;
+                }
+
+                await pause(150);
+            }
+
+        } finally {
+
+            faceRegistrationCapturing = false;
+        }
+
+        if (samples.length < 3) {
+
+            throw new Error(
+                'Could not get a clear view of the face. ' +
+                (lastProblem || 'Look straight at the camera, hold still and try again.')
+            );
+        }
+
+        return samples;
     }
 
 

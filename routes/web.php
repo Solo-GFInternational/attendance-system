@@ -45,7 +45,7 @@ Route::middleware('kiosk.site')->group(function () {
 Route::post('/attendance/register-face/{employee}', [
     AttendanceController::class,
     'registerFaceFirstTime'
-])->name('attendance.face.register');
+])->middleware('throttle:10,1')->name('attendance.face.register');
 
 Route::get('/attendance/employee', [
     AttendanceController::class,

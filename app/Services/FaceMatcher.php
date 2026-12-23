@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Employee;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Face matching for the attendance kiosk.
@@ -32,6 +33,31 @@ class FaceMatcher
     public const REGISTRATION_SPREAD_MAX = 0.40;
 
 
+    /*
+    | Learning: after a very sure recognition the kiosk keeps that view of the
+    | face (e.g. evening light, new glasses), so the person is recognised more
+    | easily next time. The registered face stays the anchor: a learned view
+    | must be close to it, so the stored face can never drift towards someone
+    | else. Only the limits for a match are used to decide who someone is;
+    | learning never loosens them.
+    */
+
+    /** Only learn from a recognition at least this sure (average distance). */
+    public const LEARN_MEAN_MAX = 0.40;
+
+    /** ...and at least this much better than the next employee. */
+    public const LEARN_MIN_MARGIN = 0.10;
+
+    /** A learned view must be this close to the registered face. */
+    public const LEARN_ANCHOR_MAX = 0.42;
+
+    /** Not worth keeping when already this close to a stored view. */
+    public const LEARN_NOVELTY_MIN = 0.12;
+
+    /** Learned views kept per employee (oldest dropped first). */
+    public const LEARN_MAX = 6;
+
+
     /**
      * Read an employee's stored descriptor. Handles both storage styles
      * used in this app (array, or a JSON string inside the array cast).
@@ -52,6 +78,35 @@ class FaceMatcher
     }
 
 
+    /**
+     * Views of an employee's face learned by the kiosk (see LEARN_*).
+     *
+     * @return array<int, array<int, float>>
+     */
+    public function learnedOf(Employee $employee): array
+    {
+        $value = $employee->face_samples;
+
+        if (is_string($value)) {
+            $value = json_decode($value, true);
+        }
+
+        if (! is_array($value)) {
+            return [];
+        }
+
+        $learned = [];
+
+        foreach ($value as $sample) {
+            if (is_array($sample) && count($sample) === 128) {
+                $learned[] = array_map('floatval', array_values($sample));
+            }
+        }
+
+        return $learned;
+    }
+
+
     public function distance(array $a, array $b): float
     {
         $sum = 0.0;
@@ -68,25 +123,69 @@ class FaceMatcher
     /**
      * Active employees with a usable registered face.
      *
-     * @return Collection<int, array{employee: Employee, descriptor: array}>
+     * descriptor  the registered face
+     * views       the registered face first, then any learned views
+     *
+     * @return Collection<int, array{employee: Employee, descriptor: array, views: array}>
      */
     public function knownFaces(?int $exceptEmployeeId = null): Collection
     {
+        $columns = ['id', 'employee_code', 'name', 'site_id', 'face_descriptor'];
+
+        if (self::canLearn()) {
+            $columns[] = 'face_samples';
+        }
+
         return Employee::query()
             ->whereNotNull('face_descriptor')
             ->whereRaw('LOWER(status) = ?', ['active'])
             ->when($exceptEmployeeId, fn ($q) => $q->where('id', '!=', $exceptEmployeeId))
-            ->get(['id', 'employee_code', 'name', 'site_id', 'face_descriptor'])
-            ->map(fn (Employee $e) => ['employee' => $e, 'descriptor' => $this->descriptorOf($e)])
+            ->get($columns)
+            ->map(fn (Employee $e) => self::known($e, $this->descriptorOf($e), $this->learnedOf($e)))
             ->filter(fn ($known) => $known['descriptor'] !== null)
             ->values();
+    }
+
+    private static ?bool $canLearn = null;
+
+    /**
+     * The employees.face_samples column exists. Until its migration has run
+     * (e.g. code deployed first), recognition still works, just without
+     * learned views, instead of failing with a database error.
+     */
+    public static function canLearn(): bool
+    {
+        return self::$canLearn ??= Schema::hasColumn('employees', 'face_samples');
+    }
+
+    /** One entry of knownFaces(). */
+    public static function known(Employee $employee, ?array $descriptor, array $learned = []): array
+    {
+        return [
+            'employee' => $employee,
+            'descriptor' => $descriptor,
+            'views' => $descriptor === null ? [] : array_merge([$descriptor], $learned),
+        ];
+    }
+
+    /** Distance from a camera sample to the closest stored view of one employee. */
+    private function distanceToKnown(array $sample, array $face): float
+    {
+        $closest = INF;
+
+        foreach ($face['views'] ?? [$face['descriptor']] as $view) {
+            $closest = min($closest, $this->distance($sample, $view));
+        }
+
+        return $closest;
     }
 
 
     /**
      * Identify one person from several camera samples of the same face.
      *
-     * Returns ['employee' => Employee, 'distance' => float] or null when the
+     * Returns ['employee' => Employee, 'distance' => float, 'margin' => float]
+     * (margin: how much further the next employee is), or null when the
      * result is not certain enough.
      */
     public function identify(array $samples, Collection $known): ?array
@@ -95,12 +194,12 @@ class FaceMatcher
             return null;
         }
 
-        // distances[employeeIndex][sampleIndex]
+        // distances[employeeIndex][sampleIndex], to that employee's closest stored view
         $distances = [];
 
         foreach ($known as $k => $face) {
             foreach ($samples as $s => $sample) {
-                $distances[$k][$s] = $this->distance($sample, $face['descriptor']);
+                $distances[$k][$s] = $this->distanceToKnown($sample, $face);
             }
         }
 
@@ -136,7 +235,116 @@ class FaceMatcher
         return [
             'employee' => $known[$best]['employee'],
             'distance' => $means[$best],
+            'margin' => $second !== null ? $means[$second] - $means[$best] : INF,
         ];
+    }
+
+
+    /**
+     * For the log when a face is not recognised: who was closest and by how
+     * much, so a wrong limit or a poor registration can be spotted.
+     */
+    public function closest(array $samples, Collection $known): ?array
+    {
+        if ($known->isEmpty() || $samples === []) {
+            return null;
+        }
+
+        $ranked = $known
+            ->map(function ($face) use ($samples) {
+                $distances = array_map(fn ($sample) => $this->distanceToKnown($sample, $face), $samples);
+
+                return [
+                    'employee_id' => $face['employee']->id,
+                    'mean' => array_sum($distances) / count($distances),
+                    'worst' => max($distances),
+                ];
+            })
+            ->sortBy('mean')
+            ->values();
+
+        return [
+            'employee_id' => $ranked[0]['employee_id'],
+            'mean' => round($ranked[0]['mean'], 3),
+            'worst' => round($ranked[0]['worst'], 3),
+            'margin' => isset($ranked[1]) ? round($ranked[1]['mean'] - $ranked[0]['mean'], 3) : null,
+        ];
+    }
+
+
+    /**
+     * After a recognition: the learned views to store for the matched
+     * employee, or null when there is nothing worth learning (not sure
+     * enough, too far from the registered face, nothing new, or it looks
+     * too much like someone else).
+     *
+     * @param  array  $match  result of identify()
+     * @return array<int, array<int, float>>|null
+     */
+    public function learnedViewsAfter(array $samples, array $match, Collection $known): ?array
+    {
+        if ($match['distance'] > self::LEARN_MEAN_MAX || $match['margin'] < self::LEARN_MIN_MARGIN) {
+            return null;
+        }
+
+        $view = $this->averageSamples($samples);
+
+        if ($view === null) {
+            return null;
+        }
+
+        $employeeId = (int) $match['employee']->id;
+        $face = $known->first(fn ($k) => (int) $k['employee']->id === $employeeId);
+
+        if (! $face || $this->distance($view, $face['descriptor']) > self::LEARN_ANCHOR_MAX) {
+            return null;
+        }
+
+        if ($this->distanceToKnown($view, $face) < self::LEARN_NOVELTY_MIN) {
+            return null;
+        }
+
+        foreach ($known as $other) {
+            if ((int) $other['employee']->id !== $employeeId
+                && $this->distanceToKnown($view, $other) <= self::DUPLICATE_MAX) {
+                return null;
+            }
+        }
+
+        $learned = array_slice($face['views'], 1);
+        $learned[] = array_map(fn ($v) => round($v, 6), $view);
+
+        return array_slice($learned, -self::LEARN_MAX);
+    }
+
+
+    /**
+     * Learn from a recognition (see learnedViewsAfter). Never stops the
+     * sign-in: a failure here only means nothing was learned this time.
+     */
+    public function learn(array $samples, array $match, Collection $known): bool
+    {
+        try {
+            if (! self::canLearn()) {
+                return false;
+            }
+
+            $learned = $this->learnedViewsAfter($samples, $match, $known);
+
+            if ($learned === null) {
+                return false;
+            }
+
+            Employee::whereKey($match['employee']->id)
+                ->update(['face_samples' => json_encode($learned)]);
+
+            return true;
+
+        } catch (\Throwable $e) {
+            report($e);
+
+            return false;
+        }
     }
 
 
@@ -179,7 +387,7 @@ class FaceMatcher
         $closestDistance = INF;
 
         foreach ($this->knownFaces($exceptEmployeeId) as $face) {
-            $d = $this->distance($descriptor, $face['descriptor']);
+            $d = $this->distanceToKnown($descriptor, $face);
 
             if ($d < $closestDistance) {
                 $closestDistance = $d;

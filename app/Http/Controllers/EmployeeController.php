@@ -102,39 +102,72 @@ class EmployeeController extends Controller
         ->with('success', 'Employee updated successfully.');
 }
 
-    public function registerFace(Request $request, Employee $employee)
+    public function registerFace(Request $request, Employee $employee, FaceMatcher $matcher)
 {
-    $request->validate([
-        'face_descriptor' => [
-            'required',
-            'string',
-            'max:10000',
-        ],
-    ]);
+    // Several camera frames (face_descriptors), averaged into one face like the
+    // kiosk's own registration. The older single frame (face_descriptor, a JSON
+    // string) is still accepted from pages that have not been reloaded yet.
+    if ($request->has('face_descriptors')) {
+        $validated = $request->validate([
+            'face_descriptors' => ['required', 'array', 'min:3', 'max:10'],
+            'face_descriptors.*' => ['array', 'size:128'],
+            'face_descriptors.*.*' => ['numeric'],
+        ]);
 
-    $descriptor = json_decode($request->face_descriptor, true);
+        $samples = FaceMatcher::samplesFromRequest($validated);
 
-    if (!is_array($descriptor) || count($descriptor) !== 128) {
-        return response()->json([
-            'success' => false,
-            'message' => 'Invalid face descriptor. Please capture the face again.',
-        ], 422);
-    }
+        foreach ($samples as $sample) {
+            foreach ($sample as $value) {
+                if (!is_finite($value)) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Invalid face data detected.',
+                    ], 422);
+                }
+            }
+        }
 
-    foreach ($descriptor as $value) {
-        if (!is_numeric($value) || !is_finite((float) $value)) {
+        $descriptor = $matcher->averageSamples($samples);
+
+        if (!$descriptor) {
             return response()->json([
                 'success' => false,
-                'message' => 'Invalid face data detected.',
+                'message' => 'The camera images did not match each other. Ask the employee to hold still and try again.',
             ], 422);
         }
-    }
+    } else {
+        $request->validate([
+            'face_descriptor' => [
+                'required',
+                'string',
+                'max:10000',
+            ],
+        ]);
 
-    $descriptor = array_map('floatval', array_values($descriptor));
+        $descriptor = json_decode($request->face_descriptor, true);
+
+        if (!is_array($descriptor) || count($descriptor) !== 128) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Invalid face descriptor. Please capture the face again.',
+            ], 422);
+        }
+
+        foreach ($descriptor as $value) {
+            if (!is_numeric($value) || !is_finite((float) $value)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Invalid face data detected.',
+                ], 422);
+            }
+        }
+
+        $descriptor = array_map('floatval', array_values($descriptor));
+    }
 
     // Refuse a face that already belongs to a different employee; a
     // duplicate is the main way the kiosk ends up recognising the wrong person.
-    $duplicate = app(FaceMatcher::class)->findDuplicate($descriptor, $employee->id);
+    $duplicate = $matcher->findDuplicate($descriptor, $employee->id);
 
     if ($duplicate) {
         return response()->json([
@@ -146,6 +179,9 @@ class EmployeeController extends Controller
     }
 
     $employee->face_descriptor = json_encode($descriptor);
+
+    // A new registration starts again: views learned from the old face go.
+    if (FaceMatcher::canLearn()) { $employee->face_samples = null; }
 
     $employee->face_registered_at = now();
 
@@ -632,6 +668,7 @@ public function import(Request $request)
 public function removeFace(Employee $employee)
 {
     $employee->face_descriptor = null;
+    if (FaceMatcher::canLearn()) { $employee->face_samples = null; }
     $employee->save();
 
     return redirect()
